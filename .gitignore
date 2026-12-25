@@ -1,0 +1,40 @@
+# Python & Virtualenv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 환경 변수 및 시크릿
+.env
+.env.*
+!.env.example
+
+# 로컬 DB / Vector DB / 모델 파일 (Docker 볼륨 분리, Git 커밋 금지)
+*.db
+*.sqlite
+*.sqlite3
+chroma_db/
+faiss_index/
+vectorstore/
+models/
+*.onnx
+*.gguf
+*.npz
+*.bin
+
+# 실제 기업 데이터 및 비허용 엑셀 차단 (가상 샘플만 허용)
+*.xlsx
+*.xls
+*.csv
+!data/synthetic/*.csv
+!eval/ragas_results.csv
+
+# 로그 / 빌드 / 임시 파일
+logs/
+dist/
+build/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
