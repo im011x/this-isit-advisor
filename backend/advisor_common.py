@@ -40,12 +40,12 @@ SQLITE_PATH = os.environ.get(
 
 # ---------------------------------------------------------------- 대표 시연 · 평가 질문
 SAMPLE_QUESTIONS = [
-    "서버실 에어컨 설치비는 IT 투자액에 들어가나요?",
+    "서버실 항온항습기 구입비는 IT 투자액에 들어가나요?",
     "CCTV 구매비는 정보보호 투자로 인정되나요?",
-    "보안관제 전용회선 이용료와 일반 인터넷회선비는 어떻게 다르게 분류하나요?",
-    "스마트냉장고를 구내식당에 설치했는데 IT 자산으로 잡아야 하나요?",
-    "정보보호 교육훈련비는 IS 비용으로 인정되나요? 일반 직무교육과 차이는요?",
+    "보안관제 서비스 이용료와 인터넷 회선료는 각각 어떻게 분류하나요?",
     "AEO 인증 비용은 IT·IS 투자에 포함되나요?",
+    "정보보호 교육 비용은 IS 비용으로 인정되나요?",
+    "정보보호 교육 중 제공한 다과비도 IS 비용으로 인정되나요?",
     "CCTV",
     "에어컨 비용은요?",
 ]
@@ -195,9 +195,16 @@ def final_payload(state: dict[str, Any], seconds: float) -> dict[str, Any]:
             "counterexample": state.get("counterexample", ""),
             "conflicts": state.get("conflicts") or [],
             "clarify_options": state.get("clarify_options") or [],
+            "candidates": [
+                {k: c.get(k) for k in ("criterion_id", "criterion_name", "it_judgment", "is_judgment", "label",
+                                       "condition", "default_it", "default_is", "terms", "evd_codes")}
+                for c in (state.get("candidates") or [])
+            ],
+            "items": state.get("items") or [],
+            "reference_codes": state.get("reference_codes") or [],
             "needs_web_search": bool(state.get("needs_web_search", False)),
             "web_search_draft": state.get("web_search_draft", ""),
-            "bundle_version": state.get("bundle_version", "v1.0-mvp-seed"),
+            "bundle_version": state.get("bundle_version", ""),
             "model": MODEL if USE_LOCAL_LLM else "deterministic-fallback",
             "logs": state.get("logs") or [],
         },

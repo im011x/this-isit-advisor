@@ -24,6 +24,8 @@ from ragas_single import evaluate_single_ragas  # noqa: E402
 
 EVAL_FILE = os.path.join(os.path.dirname(__file__), "eval_set.csv")
 RESULT_CSV = os.path.join(os.path.dirname(__file__), "ragas_results.csv")
+# 주의: 현재 3지표는 ragas 라이브러리가 아닌 토큰 겹침 기반 근사치(proxy)다. 실제 RAGAS(로컬 JUDGE_MODEL) 연동 전까지 발표 수치로 쓰지 않는다.
+METRIC_MODE = "proxy-token-overlap"
 
 
 def load_eval_set(path: str = EVAL_FILE) -> list[dict[str, str]]:
@@ -60,12 +62,15 @@ def run_batch_eval(output_csv: str = RESULT_CSV) -> list[dict]:
             "no": idx,
             "question": question,
             "judgment": payload["judgment"],
+            "expected_judgment": row.get("expected_judgment", ""),
+            "judgment_match": payload["judgment"] == row.get("expected_judgment", payload["judgment"]),
             "evidence_codes": ";".join(payload["evidence_codes"]),
             "reference_source": row.get("reference_source", ""),
             "faithfulness": scores["faithfulness"],
             "answer_relevancy": scores["answer_relevancy"],
             "context_precision": scores["context_precision"],
             "seconds": payload["seconds"],
+            "metric_mode": METRIC_MODE,
         }
         results.append(record)
         log_result(
@@ -77,12 +82,15 @@ def run_batch_eval(output_csv: str = RESULT_CSV) -> list[dict]:
         "no",
         "question",
         "judgment",
+        "expected_judgment",
+        "judgment_match",
         "evidence_codes",
         "reference_source",
         "faithfulness",
         "answer_relevancy",
         "context_precision",
         "seconds",
+        "metric_mode",
     ]
     with open(output_csv, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)

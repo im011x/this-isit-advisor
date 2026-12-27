@@ -9,6 +9,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import advisor_test_env  # noqa: F401  (환경 고정이 먼저)
+
 ADVISOR_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = str(ADVISOR_ROOT / "backend")
 FRONTEND_DIR = str(ADVISOR_ROOT / "frontend")
@@ -80,6 +82,7 @@ class TestSseLoggingAndBoundary(unittest.TestCase):
         ]
         scan_dirs = [
             ADVISOR_ROOT / "backend",
+            ADVISOR_ROOT / "build_db",
             ADVISOR_ROOT / "frontend",
             ADVISOR_ROOT / "eval",
             ADVISOR_ROOT / "data" / "pack",

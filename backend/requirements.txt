@@ -8,3 +8,5 @@ langchain-core
 langchain-ollama
 langgraph
 python-dotenv
+chromadb
+kiwipiepy

@@ -18,6 +18,9 @@ services:
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-bge-m3}
       - JUDGE_MODEL=${JUDGE_MODEL:-qwen3.5:9b}
       - USE_LOCAL_LLM=${USE_LOCAL_LLM:-true}
+      - ADVISOR_EMBED_BACKEND=${ADVISOR_EMBED_BACKEND:-auto}
+      - ADVISOR_ROOT=/opt/advisor
+      - ADVISOR_PACK_DIR=/data/pack/KISA_2025.2
       - DATA_DIR=/data
       - VECTORSTORE_DIR=/vectorstore
       - SQLITE_PATH=/sqlite/advisor.sqlite3
@@ -26,6 +29,7 @@ services:
       - ADVISOR_DEFAULT_USER_PW=${ADVISOR_DEFAULT_USER_PW:-user1234!}
     volumes:
       - ./backend:/app
+      - ./build_db:/opt/advisor/build_db
       - ./data:/data
       - advisor_vectorstore:/vectorstore
       - advisor_sqlite:/sqlite

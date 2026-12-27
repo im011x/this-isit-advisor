@@ -184,6 +184,7 @@ def health():
         "bundle_version": store.bundle_version,
         "ollama_url": OLLAMA_URL,
         "model": MODEL,
+        "index": store.runtime_info(),
         "host": os.environ.get("HOSTNAME", ""),
     }
 
@@ -284,17 +285,21 @@ def list_figure_hitl():
 @api.post("/hitl/figures", summary="S-05 그림 HITL 수정·승인 → 단건 재임베딩 · 버전 갱신")
 def update_figure_hitl(request: FigureHitlRequest):
     store = get_store()
-    before = store._figures.get(request.evd_code, {}).get("approved_caption") or store._figures.get(
-        request.evd_code, {}
-    ).get("suggested_caption", "")
-    updated = store.upsert_figure_hitl(
-        evd_code=request.evd_code,
-        caption=request.caption,
-        structure_summary=request.structure_summary,
-        keywords=request.keywords,
-        reviewer=request.reviewer,
-        action=request.action,
-    )
+    current = store.get_figure(request.evd_code)
+    if current is None:
+        raise HTTPException(status_code=404, detail=f"그림 검토 큐에 없는 코드입니다: {request.evd_code}")
+    before = current.get("approved_caption") or current.get("suggested_caption") or ""
+    try:
+        updated = store.upsert_figure_hitl(
+            evd_code=request.evd_code,
+            caption=request.caption,
+            structure_summary=request.structure_summary,
+            keywords=request.keywords,
+            reviewer=request.reviewer,
+            action=request.action,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     get_db().log_figure_hitl(
         evd_code=request.evd_code,
         reviewer=request.reviewer,

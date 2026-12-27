@@ -1,0 +1,36 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Tests: 전체 (외부 모델 없이)",
+            "type": "shell",
+            "command": "${workspaceFolder}/.venv/bin/python -m unittest discover -s tests",
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": []
+        },
+        {
+            "label": "Lint: flake8",
+            "type": "shell",
+            "command": "${workspaceFolder}/.venv/bin/python -m flake8 build_db backend frontend eval tests",
+            "problemMatcher": []
+        },
+        {
+            "label": "BuildDB: Ollama bge-m3 빌드 + 검증",
+            "type": "shell",
+            "command": "${workspaceFolder}/.venv/bin/python build_db/BuildDB.py --pack-dir data/pack/KISA_2025.2 --out-dir vectorstore --embed-backend ollama --embed-model bge-m3 --verify",
+            "problemMatcher": []
+        },
+        {
+            "label": "BuildDB: 재빌드 (모델 변경 시)",
+            "type": "shell",
+            "command": "${workspaceFolder}/.venv/bin/python build_db/BuildDB.py --pack-dir data/pack/KISA_2025.2 --out-dir vectorstore --embed-backend ollama --embed-model bge-m3 --rebuild --verify",
+            "problemMatcher": []
+        },
+        {
+            "label": "BuildDB: CI 스모크 (mock · numpy · regex)",
+            "type": "shell",
+            "command": "${workspaceFolder}/.venv/bin/python build_db/BuildDB.py --pack-dir data/pack/KISA_2025.2 --out-dir tmp_ci_store --embed-backend mock-deterministic --vector-backend numpy --tokenizer regex --verify",
+            "problemMatcher": []
+        }
+    ]
+}

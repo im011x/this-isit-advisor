@@ -17,6 +17,7 @@ __pycache__/
 chroma_db/
 faiss_index/
 vectorstore/
+tmp_ci_store/
 models/
 *.onnx
 *.gguf

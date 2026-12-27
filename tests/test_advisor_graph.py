@@ -1,19 +1,12 @@
-"""LangGraph 2단계 조건부 Edge 및 입력 유형/의도 분기 단위 테스트."""
+"""LangGraph 2단계 조건부 Edge · 기준표 기반 판정 단위 테스트 (실제 KISA_2025.2 팩 기준)."""
 
 from __future__ import annotations
 
-import os
-import sys
 import unittest
 
-os.environ["USE_LOCAL_LLM"] = "false"
-
-BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend"))
-if BACKEND_DIR not in sys.path:
-    sys.path.insert(0, BACKEND_DIR)
-
-from advisor_common import final_payload  # noqa: E402
-from graph_rag import build_graph, new_state  # noqa: E402
+import advisor_test_env  # noqa: F401  (환경 고정이 먼저)
+from advisor_common import final_payload
+from graph_rag import build_graph, new_state
 
 
 class TestAdvisorGraph(unittest.TestCase):
@@ -21,46 +14,66 @@ class TestAdvisorGraph(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.graph = build_graph()
 
-    def test_single_word_cctv_returns_grey_table_not_forced_single(self) -> None:
-        res = self.graph.invoke(new_state("CCTV"))
-        self.assertEqual(res["input_type"], "single_word")
-        self.assertEqual(res["judgment"], "GREY")
-        self.assertIn("EVD-GDL-2025-p060-01", res["evidence_codes"])
-        self.assertIn("IS-02-007", res["answer"])
+    def run_q(self, question: str) -> dict:
+        return final_payload(self.graph.invoke(new_state(question)), 0.1)
+
+    def test_single_word_cctv_returns_condition_table_not_forced_single(self) -> None:
+        p = self.run_q("CCTV")
+        self.assertEqual(p["input_type"], "single_word")
+        self.assertEqual(p["judgment"], "GREY")
+        self.assertIn("EVD-GDL-2025-p060-01", p["evidence_codes"])
+        self.assertIn("IS-02-007", p["answer"])
+        self.assertTrue(any("EX-009" in r for r in p["trace"]["rejected_alternatives"]))
 
     def test_ambiguous_question_routes_to_clarify_hitl(self) -> None:
-        res = self.graph.invoke(new_state("에어컨 비용은요?"))
-        self.assertEqual(res["input_type"], "ambiguous")
-        self.assertEqual(res["route"], "clarify")
-        self.assertEqual(res["judgment"], "GREY")
-        self.assertGreaterEqual(len(res["clarify_options"]), 2)
+        p = self.run_q("에어컨 비용은요?")
+        self.assertEqual(p["input_type"], "ambiguous")
+        self.assertEqual(p["route"], "clarify")
+        self.assertEqual(p["judgment"], "GREY")
+        self.assertGreaterEqual(len(p["trace"]["clarify_options"]), 2)
 
-    def test_five_core_capstone_questions(self) -> None:
+    def test_core_capstone_questions_follow_criteria_table(self) -> None:
         cases = [
-            ("서버실 에어컨 설치비는 IT 투자액에 들어가나요?", "IT", "EVD-GDL-2025-p059-01"),
-            ("CCTV 구매비는 정보보호 투자로 인정되나요?", "GREY", "EVD-GDL-2025-p060-01"),
-            ("보안관제 전용회선 이용료와 일반 인터넷회선비는 어떻게 다르게 분류하나요?", "IS", "EVD-FAQ-2025-Q042"),
-            ("스마트냉장고를 구내식당에 설치했는데 IT 자산으로 잡아야 하나요?", "NOT", "EVD-GDL-2025-p059-01"),
-            ("정보보호 교육훈련비는 IS 비용으로 인정되나요? 일반 직무교육과 차이는요?", "IS", "EVD-FAQ-2025-Q068"),
+            ("서버실 항온항습기 구입비는 IT 투자액에 들어가나요?", "IT", "IT-02-005", "EVD-GDL-2025-p090-01"),
+            ("CCTV 구매비는 정보보호 투자로 인정되나요?", "GREY", "IS-02-007", "EVD-GDL-2025-p060-01"),
+            ("보안관제 서비스 이용료와 인터넷 회선료는 각각 어떻게 분류하나요?", "SPLIT", "IS-04-001", "EVD-GDL-2025-p014-01"),
+            ("AEO 인증 비용은 IT·IS 투자에 포함되나요?", "NOT", "EX-017", "EVD-FAQ-2025-Q076"),
+            ("정보보호 교육 비용은 IS 비용으로 인정되나요?", "IS", "IS-07-001", "EVD-FAQ-2025-Q048"),
+            ("정보보호 교육 중 제공한 다과비도 IS 비용으로 인정되나요?", "NOT", "EX-004", "EVD-FAQ-2025-Q046"),
         ]
-        for question, expected_judgment, expected_evd in cases:
+        for question, judgment, criterion, evd in cases:
             with self.subTest(question=question):
-                res = self.graph.invoke(new_state(question))
-                payload = final_payload(res, 0.1)
-                self.assertEqual(payload["judgment"], expected_judgment)
-                self.assertIn(expected_evd, payload["evidence_codes"])
-                self.assertTrue(payload["answer"])
+                p = self.run_q(question)
+                self.assertEqual(p["judgment"], judgment)
+                self.assertIn(criterion, [c["criterion_id"] for c in p["trace"]["candidates"]])
+                self.assertIn(evd, p["evidence_codes"])
+                self.assertTrue(p["answer"])
 
-    def test_aeo_question_cites_ex017_and_faq_q76(self) -> None:
-        res = self.graph.invoke(new_state("AEO 인증 비용은 IT·IS 투자에 포함되나요?"))
-        self.assertEqual(res["judgment"], "NOT")
-        self.assertIn("EVD-FAQ-2025-Q076", res["evidence_codes"])
+    def test_cited_codes_are_all_registered(self) -> None:
+        from rag_store import get_store
+
+        store = get_store()
+        for q in ("CCTV 구매비는 정보보호 투자로 인정되나요?", "보안관제 서비스 이용료와 인터넷 회선료는 각각 어떻게 분류하나요?"):
+            for code in self.run_q(q)["evidence_codes"]:
+                self.assertIsNotNone(store.get_evidence(code), code)
+
+    def test_unknown_item_is_not_forced(self) -> None:
+        p = self.run_q("서버실 에어컨 설치비는 IT 투자액에 들어가나요?")
+        self.assertIn(p["judgment"], ("GREY", "UNK"))
+        self.assertEqual(p["trace"]["candidates"], [])
+
+    def test_multi_criterion_term_raises_conflict(self) -> None:
+        p = self.run_q("유지보수 비용은 어떻게 분류하나요?")
+        self.assertEqual(p["judgment"], "GREY")
+        self.assertTrue(p["trace"]["conflicts"])
 
     def test_system_info_uses_official_only_filter(self) -> None:
         res = self.graph.invoke(new_state("정보보호 공시 제도 의무 대상과 제출 기한은 언제인가요?"))
         self.assertEqual(res["intent"], "system_info")
         self.assertEqual(res["filter_preset"], "official_only")
-        for doc in res.get("reranked_documents") or []:
+        self.assertEqual(res["judgment"], "INFO")
+        self.assertTrue(res["reranked_documents"])
+        for doc in res["reranked_documents"]:
             self.assertNotEqual(doc.get("doc_type"), "judgment_rule")
             self.assertEqual(doc.get("legal_status"), "current")
 

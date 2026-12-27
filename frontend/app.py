@@ -235,7 +235,7 @@ def render_chat_page() -> None:
 def render_evidence_page() -> None:
     """S-04 근거 사전 조회."""
     st.subheader("📚 근거 사전 조회 (S-04)")
-    code = st.text_input("근거코드 검색 (예: EVD-GDL-2025-p060-01, EVD-FAQ-2025-Q076, COM-00041)")
+    code = st.text_input("근거코드 검색 (예: EVD-GDL-2025-p060-01, EVD-FAQ-2025-Q076, IS-02-007)")
     if st.button("코드 조회", use_container_width=True) and code.strip():
         resp = requests.get(f"{BACKEND_URL}/evidence/{code.strip()}", timeout=5)
         if resp.status_code == 200:
@@ -259,32 +259,42 @@ def render_figure_hitl_page() -> None:
         return
     data = resp.json()
     st.caption(f"현재 번들 버전: `{data.get('bundle_version')}`")
-    for fig in data.get("items", []):
-        with st.form(f"fig_{fig['evd_code']}"):
-            st.markdown(f"**`{fig['evd_code']}`** · p.{fig.get('page')} · 상태: `{fig.get('hitl_status')}`")
-            st.caption(f"원본 썸네일 경로: `{fig.get('source_thumbnail')}`")
-            caption = st.text_area(
-                "캡션 수정/승인",
-                value=fig.get("approved_caption") or fig.get("suggested_caption", ""),
+    figures = data.get("items", [])
+    if not figures:
+        st.info("검토할 그림이 없습니다.")
+        return
+    only_pending = st.toggle("검토 대기(pending)만 보기", value=True)
+    pool = [f for f in figures if f.get("hitl_status") == "pending"] if only_pending else figures
+    if not pool:
+        st.success("검토 대기 그림이 없습니다.")
+        return
+    labels = {f"{f['evd_code']} · p.{f.get('page')} · {f.get('hitl_status')}": f for f in pool}
+    fig = labels[st.selectbox(f"그림 선택 ({len(pool)}건)", list(labels))]
+    with st.form(f"fig_{fig['evd_code']}"):
+        st.markdown(f"**`{fig['evd_code']}`** · p.{fig.get('page')} · 상태: `{fig.get('hitl_status')}`")
+        st.caption(f"원본 썸네일 경로: `{fig.get('source_thumbnail')}`")
+        caption = st.text_area(
+            "캡션 수정/승인",
+            value=fig.get("approved_caption") or fig.get("suggested_caption", ""),
+        )
+        structure = st.text_input("표/도식 구조 요약", value=fig.get("structure_summary", ""))
+        kws = st.text_input("핵심 키워드 (쉼표 구분)", value=", ".join(fig.get("keywords") or []))
+        if st.form_submit_button("수정·승인 후 단건 재임베딩", use_container_width=True):
+            post = requests.post(
+                f"{BACKEND_URL}/hitl/figures",
+                json={
+                    "evd_code": fig["evd_code"],
+                    "caption": caption,
+                    "structure_summary": structure,
+                    "keywords": [x.strip() for x in kws.split(",") if x.strip()],
+                    "reviewer": st.session_state.auth["username"],
+                    "action": "corrected",
+                },
+                timeout=10,
             )
-            structure = st.text_input("표/도식 구조 요약", value=fig.get("structure_summary", ""))
-            kws = st.text_input("핵심 키워드 (쉼표 구분)", value=", ".join(fig.get("keywords") or []))
-            if st.form_submit_button("수정·승인 후 단건 재임베딩", use_container_width=True):
-                post = requests.post(
-                    f"{BACKEND_URL}/hitl/figures",
-                    json={
-                        "evd_code": fig["evd_code"],
-                        "caption": caption,
-                        "structure_summary": structure,
-                        "keywords": [x.strip() for x in kws.split(",") if x.strip()],
-                        "reviewer": st.session_state.auth["username"],
-                        "action": "corrected",
-                    },
-                    timeout=10,
-                )
-                if post.status_code == 200:
-                    st.success(f"재임베딩 완료! 새 번들 버전: {post.json().get('bundle_version')}")
-                    st.rerun()
+            if post.status_code == 200:
+                st.success(f"재색인 완료! 새 번들 버전: {post.json().get('bundle_version')}")
+                st.rerun()
 
 
 def render_stats_and_admin_page() -> None:

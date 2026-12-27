@@ -1,0 +1,93 @@
+# 개발 가이드 — GPU 개발 서버 + VS Code Remote-SSH
+
+이 문서는 개발 서버에서 `git clone` 후 VS Code로 작업을 이어 가기 위한 준비 절차와, 현재 상태·남은 작업 목록입니다.
+
+---
+
+## 1. 최초 준비 (서버에서 1회)
+
+```bash
+git clone https://github.com/im011x/this-isit-advisor.git
+cd this-isit-advisor
+
+python3.11 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements-dev.txt
+
+cp .env.example .env
+```
+
+`.env`에서 확인할 값:
+
+| 키 | 호스트에서 직접 실행(VS Code) | Docker Compose 실행 |
+|---|---|---|
+| `OLLAMA_URL` | 서버의 Ollama 주소 (예: `http://127.0.0.1:11434`) | `http://sdt-ollama-class:11434` (공용 네트워크) |
+| `ADVISOR_EMBED_BACKEND` | `ollama` 권장 (`auto`는 연결 실패 시 mock으로 조용히 대체) | 동일 |
+| `ADVISOR_AUTH_SECRET`, `ADVISOR_DEFAULT_*_PW` | 개발용 값이라도 기본값에서 바꾸기 | 동일 |
+
+Ollama에 모델이 있는지 확인: `ollama list` → `bge-m3`, `qwen3.5:4b`, `qwen3.5:9b`(채점용).
+
+## 2. 인덱스 빌드 (bge-m3)
+
+```bash
+python build_db/BuildDB.py --pack-dir data/pack/KISA_2025.2 --out-dir vectorstore \
+    --embed-backend ollama --embed-model bge-m3 --verify
+```
+
+- 기대 결과: `검증 결과: 8/8 통과`, 로그에 `Layer 2 벡터(chroma, ollama/bge-m3, dim=1024)`.
+- `truncate=False`로 호출하므로 8K를 넘는 청크가 있으면 오류로 바로 드러납니다(조용히 잘리지 않음).
+- 모델을 바꾸면 `--rebuild`가 필요합니다. 그림 HITL 승인 이력은 재빌드해도 보존됩니다.
+- 이전에 mock으로 자동 빌드된 `vectorstore/`가 있으면 `--rebuild`로 다시 만드세요.
+
+VS Code: `Ctrl+Shift+P` → **Tasks: Run Task** → `BuildDB: Ollama bge-m3 빌드 + 검증`.
+
+## 3. 실행 · 테스트 (VS Code)
+
+| 목적 | VS Code | 명령 |
+|---|---|---|
+| 백엔드 + 프론트 | Run and Debug → **Backend + Frontend** | `:8017` (Swagger `/docs`), `:8517` |
+| 전체 테스트 | Tasks → `Tests: 전체` 또는 Testing 탭 | `python -m unittest discover -s tests` |
+| 린트 | Tasks → `Lint: flake8` | `python -m flake8 build_db backend frontend eval tests` |
+| 정답셋 평가 | Run and Debug → **Eval** | `python eval/run_ragas_eval.py` |
+
+- 테스트는 [tests/advisor_test_env.py](../tests/advisor_test_env.py)가 mock 임베더·numpy·regex 토크나이저·임시 인덱스로 고정하므로 Ollama 없이 결정론적으로 돕니다. 실제 bge-m3 품질은 2절 빌드 + 평가로 확인합니다.
+- 원격 포트 접근은 VS Code **Ports** 탭에서 8017/8517 포워딩.
+
+---
+
+## 4. 현재 구조 요약
+
+```mermaid
+flowchart LR
+    P["data/pack/KISA_2025.2<br/>manifest·기준74·용어540·원문304·근거299·그림78"] --> B["build_db/BuildDB.py<br/>해시검증 · 멱등 upsert · GC"]
+    B --> L1["Layer1 SQLite<br/>advisor_index.sqlite"]
+    B --> L2["Layer2 Chroma(없으면 numpy)"]
+    B --> L3["Layer3 BM25(kiwi/regex)"]
+    L1 & L2 & L3 --> X["build_db/local_index.py<br/>용어사전→BM25+Dense→EVD조인→RRF"]
+    X --> R["backend/rag_store.py"] --> G["backend/graph_rag.py<br/>기준표 기반 판정"]
+```
+
+- **판정은 LLM이 아니라 기준표에서 계산**합니다([build_db/term_matcher.py](../build_db/term_matcher.py)): `it_judgment`/`is_judgment` → `IT · IS · NOT · GREY`, 항목별로 다르면 `SPLIT`, `exclude` 용어는 해당 기준을 탈락시킵니다. LLM(`USE_LOCAL_LLM=true`)은 설명문만 씁니다.
+- 인용 근거코드는 근거 원장에 등록된 것만 통과합니다(`EVD-*`, 승인된 그림, `CRIT-*`). `COM-`/`CASE-` 원장은 아직 없습니다.
+- 백엔드는 인덱스가 없거나 팩 해시가 다르면 기동 시 자동 빌드합니다.
+
+## 5. 남은 작업 (우선순위)
+
+| # | 작업 | 위치 | 완료 기준 |
+|---|---|---|---|
+| B-1 | **bge-m3 실빌드 검증** | 2절 | `--verify` 8/8, 정답셋 6문항 `judgment_match=True` |
+| B-2 | **API 권한 적용** | [backend/main.py](../backend/main.py), [frontend/app.py](../frontend/app.py) | `/hitl/figures`(POST)·`/stats`·`/admin/*`는 admin 토큰 필수, `username/role`은 요청 본문이 아니라 토큰에서 추출, 프론트는 `Authorization: Bearer` 전송 |
+| B-3 | **실제 RAGAS 연동** | [backend/ragas_single.py](../backend/ragas_single.py), [eval/run_ragas_eval.py](../eval/run_ragas_eval.py) | 실행 경로는 `ragas` + 로컬 `JUDGE_MODEL`(Ollama), CI는 현행 근사치 유지. 결과 CSV `metric_mode`로 구분 |
+| B-4 | S-05 썸네일 | `BuildDB.py --render-figures`(pymupdf), 백엔드 정적 서빙, 프론트 `st.image` | 그림 큐에서 원본 페이지 이미지를 보고 승인 |
+| B-5 | Public 레포 정리 | [ci/deploy.yml](../ci/deploy.yml) | CD 단계의 사내 배포 정보(SSH 호스트·runner 라벨·서버 경로) 제거 또는 일반화 |
+| B-6 | compose 분리 | [docker-compose.yml](../docker-compose.yml) | 개발(`--reload`·바인드 마운트)과 시연용 분리, 외부 네트워크 선택화 |
+| B-7 | 기본 비밀번호·시크릿 경고 | [backend/auth_stats_db.py](../backend/auth_stats_db.py) | 기본값이면 기동 시 경고(시연 모드 외 실패) |
+| B-8 | Reranker 측정 | `USE_RERANKER=true` + `sentence-transformers` | 지연 시간 측정 후 on/off 결정 |
+| B-9 | 문서 정합 | `AGENTS.md`(가상 데이터 문구), 설계서·테스트 가이드 v1.1 | `data/synthetic/` 삭제 결정 반영, `SPLIT` 라벨·BuildDB 구조 반영 |
+
+## 6. 알려진 한계
+
+- 용어 매칭은 정규식 규칙입니다. 2글자 한글 용어는 어절 시작 + 허용 접미(비·료·대 등)일 때만 맞추고, `~실`·`~룸`(서버실 등)은 장소 수식어로 보고 제외합니다. 형태소 기반 매칭으로 바꾸면 더 정확해집니다.
+- 단일 단어 입력은 설계서 원칙대로 항상 `GREY`(기준별 조건표)로 답합니다.
+- 같은 `term_norm`이 여러 기준에 걸리는 용어는 27건입니다(include/exclude 합산, 가이드 문서의 "14건"과 집계 기준이 다름).
+- 사전에 없는 품목(예: "에어컨")은 확정하지 않고 검색 기반 후보만 제시합니다(GREY/UNK).

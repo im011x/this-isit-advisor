@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from typing import Any, Callable, TypedDict
@@ -18,9 +19,11 @@ from advisor_common import (
     get_llm,
     log_line,
 )
-from rag_store import get_store
+from rag_store import get_store, judgment_label
+from build_db.presets import matches_preset
 
-RERANK_MODEL_NAME = "Dongjin-kr/ko-reranker"
+RERANK_MODEL_NAME = os.environ.get("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
+USE_RERANKER = os.environ.get("USE_RERANKER", "false").lower() in ("1", "true", "yes", "on")
 TOP_K_PER_QUERY = 4
 POST_PROCESS_LIMIT = 8
 RERANK_TOP_N = 4
@@ -34,6 +37,8 @@ _reranker_tried = False
 def get_reranker():
     """CrossEncoder Reranker를 CPU로 지연 로딩한다. 실패 시 None을 반환한다."""
     global _reranker_model, _reranker_tried
+    if not USE_RERANKER:
+        return None
     if _reranker_model is None and not _reranker_tried:
         _reranker_tried = True
         try:
@@ -55,6 +60,9 @@ class AdvisorRAGState(TypedDict, total=False):
     search_strategy: str          # basic | multi_query | hyde | hybrid | none
     filter_preset: str            # official_only | with_criteria | with_reference
     matched_terms: list[dict]
+    candidates: list[dict]        # 기준표 후보 (criterion_id·IT/IS 판정·확인조건·근거코드)
+    items: list[dict]             # 항목(용어)별 판정
+    reference_codes: list[str]    # 참고 근거(실무교육) — 확정 근거 아님
     multi_queries: list[str]
     hypothetical_document: str
     search_queries: list[str]
@@ -64,7 +72,7 @@ class AdvisorRAGState(TypedDict, total=False):
     compressed_context: str
     evidence_codes: list[str]
     conflicts: list[str]
-    judgment: str                 # IT | IS | NOT | GREY | UNK | INFO
+    judgment: str                 # IT | IS | NOT | SPLIT | GREY | UNK | INFO
     confidence: float
     q_path: list[str]
     rejected_alternatives: list[str]
@@ -88,6 +96,9 @@ def new_state(question: str, filter_preset: str | None = None) -> AdvisorRAGStat
         "search_strategy": "",
         "filter_preset": filter_preset or "",
         "matched_terms": [],
+        "candidates": [],
+        "items": [],
+        "reference_codes": [],
         "multi_queries": [],
         "hypothetical_document": "",
         "search_queries": [],
@@ -117,7 +128,8 @@ _SENTENCE_END_RE = re.compile(r"(\?|나요|가요|세요|해요|인가|인지|�
 _CALC_HINT_RE = re.compile(r"(합계|총액|얼마|계산|집계|전표\s*합)")
 _SYSTEM_HINT_RE = re.compile(r"(공시\s*제도|의무\s*대상|공시\s*일정|제출\s*기한|미공시|허위공시|과태료|개정\s*시기|6월\s*30일)")
 _CRITERIA_HINT_RE = re.compile(r"(차이는|기준은|원칙|산정\s*방법|증빙\s*기준|분류\s*기준)")
-_AMBIGUOUS_RE = re.compile(r"^(에어컨\s*비용은요\??|이거\s*돼요\??|비용은요\??|자산인가요\??|보안인가요\??)$")
+_AMBIGUOUS_RE = re.compile(r"^(이거\s*돼요\??|비용은요\??|자산인가요\??|보안인가요\??|이것도\s*되나요\??)$")
+AMBIGUOUS_MAX_LEN = 15
 _CONTEXT_HINTS = ("서버실", "전산실", "사무실", "구내식당", "부서", "계정", "증빙", "전용", "일반", "2025", "2026")
 
 
@@ -146,6 +158,20 @@ def classify_input_and_intent(question: str) -> dict[str, str]:
         }
 
     if _AMBIGUOUS_RE.match(q):
+        return {
+            "input_type": "ambiguous",
+            "intent": "item_classify",
+            "route": "clarify",
+            "strategy": "none",
+            "preset": "with_criteria",
+        }
+
+    # 짧은 질문인데 사전 용어·제도·계산·기준 단서가 모두 없으면 추측하지 않고 되묻는다
+    if (
+        len(q) <= AMBIGUOUS_MAX_LEN
+        and not get_store().lookup_terms(q)
+        and not (_SYSTEM_HINT_RE.search(q) or _CALC_HINT_RE.search(q) or _CRITERIA_HINT_RE.search(q))
+    ):
         return {
             "input_type": "ambiguous",
             "intent": "item_classify",
@@ -274,37 +300,19 @@ def route_after_term_lookup(state: AdvisorRAGState) -> str:
 
 # ---------------------------------------------------------------- 분기 노드들
 def term_lookup_node(state: AdvisorRAGState) -> dict:
-    """Layer 1 SQLite/사전 정확·최장일치 용어 조회."""
+    """Layer 1 용어 사전 정확·최장일치 조회 → 기준 후보와 연결 근거(EVD) 원문을 붙인다."""
     question = state["question"]
+    preset = state.get("filter_preset") or "with_criteria"
     start = time.time()
     store = get_store()
     matched = store.lookup_terms(question)
-
-    evd_codes: list[str] = []
-    docs: list[dict] = []
-    for m in matched:
-        if m.get("com_code"):
-            evd_codes.append(m["com_code"])
-        for ec in m.get("evd_codes") or []:
-            if ec not in evd_codes:
-                evd_codes.append(ec)
-            evd_obj = store.get_evidence(ec)
-            if evd_obj:
-                docs.append(
-                    {
-                        "chunk_id": ec,
-                        "evd_code": ec,
-                        "content": f"[{evd_obj['title']}] {evd_obj['summary']}",
-                        "source": f"{evd_obj['doc_id']} p.{evd_obj.get('page')} [{ec}]",
-                        "doc_type": evd_obj["doc_type"],
-                        "legal_status": evd_obj.get("legal_status"),
-                        "score": 0.95,
-                    }
-                )
+    resolved = store.resolve_candidates(matched)
+    docs = _evidence_docs(store, resolved["candidates"], preset)
 
     elapsed = time.time() - start
     logs = list(state.get("logs", [])) + [
-        f"[term_lookup] 사전 매칭 {len(matched)}건, 연결 근거 {len(evd_codes)}건 ({elapsed:.2f}s)"
+        f"[term_lookup] 사전 매칭 {len(matched)}건 → 기준 후보 {len(resolved['candidates'])}건, "
+        f"제외 규칙 {len(resolved['vetoed'])}건 ({elapsed:.2f}s)"
     ]
     metrics = dict(state.get("metrics", {}))
     metrics["term_lookup_time"] = elapsed
@@ -313,7 +321,6 @@ def term_lookup_node(state: AdvisorRAGState) -> dict:
         "matched_terms": matched,
         "search_queries": [question],
         "reranked_documents": docs if state.get("input_type") == "single_word" else [],
-        "evidence_codes": evd_codes,
         "logs": logs,
         "metrics": metrics,
     }
@@ -323,13 +330,13 @@ def clarify_node(state: AdvisorRAGState) -> dict:
     """모호한 질의에 대해 추측하지 않고 되묻기 선택지(HITL)를 제시한다."""
     question = state["question"]
     options = [
-        f"서버실(전산실) 전용 설비 기준으로 '{question}' 판별하기",
-        f"일반 사무실·복리후생 용도 기준으로 '{question}' 판별하기",
-        f"2025년 KISA 가이드라인 공식 인정 조건과 필요 증빙 조회하기",
+        "품목명을 구체적으로 알려 주세요 (예: 항온항습기, CCTV, 보안관제 서비스)",
+        "설치 장소·사용 목적을 함께 알려 주세요 (예: 서버실 전용 / 일반 사무실·복리후생)",
+        "계정과목·부서를 알려 주세요 (예: 지급수수료 / 정보보호팀)",
     ]
     answer = (
-        f"입력하신 **'{question}'**은(는) 설치 장소·사용 목적·계정과목 맥락이 부족하여 단정할 수 없습니다 (**GREY 보류**).\n\n"
-        "아래 선택지 중 해당하는 상황을 골라 다시 질문해 주세요:\n"
+        f"입력하신 **'{question}'**에서 용어 사전에 등록된 품목을 찾지 못했고 맥락도 부족해 단정할 수 없습니다 "
+        "(**GREY 보류**).\n\n아래 정보를 더해 다시 질문해 주세요:\n"
         + "\n".join(f"- {opt}" for opt in options)
     )
     logs = list(state.get("logs", [])) + ["[clarify] 모호한 입력 감지 → 되묻기 선택지 3건 제시(HITL)"]
@@ -337,7 +344,7 @@ def clarify_node(state: AdvisorRAGState) -> dict:
         "judgment": "GREY",
         "confidence": 0.30,
         "clarify_options": options,
-        "q_path": ["Q1 특정 가능? → 아니오 (장소·용도 맥락 부족 → 되묻기 HITL)"],
+        "q_path": ["Q1 특정 가능? → 아니오 (사전 미등록·맥락 부족 → 되묻기 HITL)"],
         "answer": answer,
         "logs": logs,
     }
@@ -364,7 +371,7 @@ def tool_calc_node(state: AdvisorRAGState) -> dict:
         f"- 검색 키워드: `{keyword or '전체'}`\n"
         f"- 매칭 건수: **{summary['matched_rows']}건**\n"
         f"- 합계 금액: **{summary['total_amount']:,}원** *(결정론적 도구 계산, LLM 숫자 생성 금지)*\n\n"
-        "> ※ 시연용 가상 전표(`data/synthetic/`) 기준 집계 결과입니다."
+        "> ※ 시연용 가상 전표(실제 기업 데이터 아님) 기준 집계 결과입니다."
     )
     logs = list(state.get("logs", [])) + [
         f"[tool_calc] 가상 전표 집계 완료: {summary['matched_rows']}건, {summary['total_amount']:,}원 ({elapsed:.2f}s)"
@@ -416,26 +423,20 @@ def multi_query_node(state: AdvisorRAGState) -> dict:
             queries = []
 
     if not queries:
-        # 로컬 결정론적 동의어 확장 폴백
-        synonym_expansions = []
-        if "에어컨" in question:
-            synonym_expansions.append("전산실 항온항습기 냉방설비 IT 투자액 인정 기준")
-        if "CCTV" in question.upper():
-            synonym_expansions.append("물리적 보안 CCTV 정보보호 목적 증빙 IS IT 분류")
-        if "회선" in question:
-            synonym_expansions.append("보안관제 전용회선 IS 일반 인터넷회선비 IT 통신회선")
-        if "냉장고" in question:
-            synonym_expansions.append("생활가전 복리후생 설비 IT 자산 불인정 제외 기준")
-        if "교육" in question:
-            synonym_expansions.append("정보보호 교육훈련비 IS 인정 일반 직무교육 제외")
-        if "AEO" in question.upper():
-            synonym_expansions.append("AEO 수출입안전관리 인증 IT IS 공시 제외 FAQ Q76")
-        if not synonym_expansions:
-            synonym_expansions = [
+        # 로컬 결정론적 확장 폴백: 용어 사전의 같은 기준 동의어·하위품목으로 확장 (질문별 하드코딩 없음)
+        store = get_store()
+        resolved = store.resolve_candidates(store.lookup_terms(question))
+        expansions = []
+        for cand in resolved["candidates"][:3]:
+            crit = store.get_criterion(cand["criterion_id"]) or {}
+            synonyms = [k for k in (crit.get("keywords") or []) if k not in cand["terms"]][:4]
+            expansions.append(" ".join([crit.get("criterion_name") or "", *synonyms, "정보기술 정보보호 투자액"]).strip())
+        if not expansions:
+            expansions = [
                 f"{question} 정보보호 공시 가이드라인 기준",
-                f"{question} IT 투자액 IS 투자액 인정 불인정 조건",
+                f"{question} 정보기술 정보보호 투자액 인정 불인정 조건",
             ]
-        queries = synonym_expansions[:3]
+        queries = expansions[:3]
 
     existing = list(state.get("search_queries") or [question])
     search_queries = list(dict.fromkeys(existing + queries))
@@ -503,7 +504,7 @@ def retrieval_node(state: AdvisorRAGState) -> dict:
 
     store = get_store()
     matched_terms = state.get("matched_terms") or store.lookup_terms(question)
-    raw_documents = store.search_chunks(search_queries, preset=preset, top_k=TOP_K_PER_QUERY * 2)
+    raw_documents = store.search_chunks(search_queries, preset=preset, top_k=TOP_K_PER_QUERY * 2, term_text=question)
 
     elapsed = time.time() - start
     logs = list(state.get("logs", [])) + [
@@ -639,154 +640,211 @@ def context_compression_node(state: AdvisorRAGState) -> dict:
     return {"compressed_context": compressed, "logs": logs, "metrics": metrics}
 
 
+# ---------------------------------------------------------------- 근거 결합 · 판정 도우미 (기준표 데이터 기반)
+_YN_LABEL = {"Y": "예", "N": "아니오"}
+
+
+def _dedupe_docs(docs: list[dict]) -> list[dict]:
+    seen: set[str] = set()
+    out = []
+    for d in docs:
+        key = d.get("chunk_id") or d.get("content", "")
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def _evidence_docs(store: Any, candidates: list[dict], preset: str, per_criterion: int = 2) -> list[dict]:
+    """기준 후보의 자체 기준 청크 + 연결된 공식 근거(EVD) 원문을 붙인다 (Parent/EVD 조인)."""
+    docs: list[dict] = []
+    for cand in candidates:
+        if preset != "official_only":
+            crit_doc = store.criterion_doc(cand["criterion_id"])
+            if crit_doc:
+                docs.append(crit_doc)
+        for code in cand.get("evd_codes", [])[:per_criterion]:
+            doc = store.evidence_doc(code)
+            if doc and matches_preset(doc, preset):
+                docs.append(doc)
+        if preset == "with_reference":
+            for code in cand.get("reference_evd_codes", [])[:1]:
+                doc = store.evidence_doc(code)
+                if doc:
+                    docs.append(doc)
+    return _dedupe_docs(docs)
+
+
+def _yn(value: str | None, condition: str | None) -> str:
+    value = (value or "").upper()
+    if value == "P":
+        return f"보류(P) — 확인조건: {condition or '기준표 참조'}"
+    return _YN_LABEL.get(value, value or "-")
+
+
+def _condition_options(cand: dict) -> list[str]:
+    """P(보류) 기준의 확인조건 충족/미충족 분기를 기준표 값으로 만든다."""
+    it_j, is_j = (cand.get("it_judgment") or "").upper(), (cand.get("is_judgment") or "").upper()
+    sat_it = "Y" if it_j in ("Y", "P") else "N"
+    sat_is = "Y" if is_j in ("Y", "P") else "N"
+    def_it = cand.get("default_it") or ("Y" if it_j == "Y" else "N")
+    def_is = cand.get("default_is") or ("Y" if is_j == "Y" else "N")
+
+    return [
+        f"[{cand['criterion_id']}] 확인조건 충족 — {cand.get('condition') or '기준표 확인조건'} → {judgment_label(sat_it, sat_is)}",
+        f"[{cand['criterion_id']}] 확인 불가·증빙 없음 → 기본값 IT={def_it}, IS={def_is} → {judgment_label(def_it, def_is)}",
+    ]
+
+
+def _confidence(candidates: list[dict], judgment: str, n_codes: int) -> float:
+    """결정론적 신뢰도: 용어 등급(1순위 원문 0.9 / 2순위 확인 0.8) − 보류·분리 감점, 공식 근거 없으면 상한 0.4."""
+    if judgment == "UNK":
+        return 0.2
+    grades = [g for c in candidates for g in c.get("grades", [])]
+    base = 0.9 if grades and all(g == 1 for g in grades) else 0.8
+    if judgment == "GREY":
+        base -= 0.3
+    elif judgment == "SPLIT":
+        base -= 0.05
+    if n_codes == 0:
+        base = min(base, 0.4)
+    return round(base, 2)
+
+
 # ---------------------------------------------------------------- 2단계 조건부 Edge: 근거 검증 · 충돌 탐지
 def verify_evidence_node(state: AdvisorRAGState) -> dict:
-    """근거코드 존재 여부, 법적 지위 충돌, 조건부(P/GREY) 여부를 검증한다."""
+    """기준표(it_judgment·is_judgment·condition) + 등록 근거코드만으로 판정하고 충돌·보류를 가린다."""
     question = state["question"]
     input_type = state.get("input_type", "sentence")
     intent = state.get("intent", "item_classify")
-    matched_terms = state.get("matched_terms") or []
-    docs = state.get("reranked_documents") or []
+    preset = state.get("filter_preset") or "with_criteria"
+    store = get_store()
     start = time.time()
 
-    evidence_codes = list(state.get("evidence_codes") or [])
-    for d in docs:
-        code = d.get("evd_code")
-        if code and code not in evidence_codes:
-            evidence_codes.append(code)
+    matched = state.get("matched_terms") or store.lookup_terms(question)
+    resolved = store.resolve_candidates(matched)
+    candidates = resolved["candidates"]
+    items = resolved["items"]
+    vetoed = resolved["vetoed"]
+    docs = list(state.get("reranked_documents") or [])
 
-    conflicts: list[str] = []
-    judgments_found = set()
-    for m in matched_terms:
-        judgments_found.add((m.get("it_judgment"), m.get("is_judgment")))
-    if len(judgments_found) >= 2:
-        conflicts.append("복수 용어 패턴의 IT/IS 판정이 서로 다릅니다(항목 분리 검토 필요).")
-
-    # 최신 개정 확인 필요 여부 (S-08 인터넷 검색 승인 게이트 연계)
     needs_web = bool(re.search(r"(최신|2027|개정안|행정예고|올해\s*일정)", question))
     web_draft = "KISA 정보보호 공시 가이드라인 개정 일정" if needs_web else ""
 
-    # 판정·신뢰도 산출
     judgment = "GREY"
-    confidence = 0.55
     q_path: list[str] = []
-    rejected: list[str] = []
+    rejected = [
+        f"{v['criterion_id']} {v.get('criterion_name') or ''}: '{', '.join(v['terms'])}'은(는) 이 기준의 제외 용어 → 탈락"
+        for v in vetoed
+    ]
     counterexample = ""
     clarify_options: list[str] = []
+    conflicts: list[str] = []
 
-    if not evidence_codes:
-        judgment = "UNK"
-        confidence = 0.25
-        q_path = ["근거 검증 → 등록된 EVD/COM 근거코드 없음 → 확정 금지(UNK 보류)"]
-        clarify_options = ["구체적인 품목명·계정과목·설치 장소를 포함해 다시 질문해 주세요."]
-    elif input_type == "single_word":
-        judgment = "GREY"
-        confidence = 0.72
-        term_names = ", ".join(m["term"] for m in matched_terms) or question
-        q_path = [
-            f"입력 유형: 단일 단어('{term_names}') → 하나로 확정하지 않고 조건별 분류표 제시",
-        ]
-        clarify_options = [
-            f"{question}을(를) 서버실/정보보호 자산 보안 목적으로 사용하는 경우",
-            f"{question}을(를) 일반 사무실·시설 관리 목적으로 사용하는 경우",
-        ]
-    elif intent == "system_info":
-        judgment = "INFO"
-        confidence = 0.88
-        q_path = ["의도 분류: 제도 질문 → official_only 공식 문서(current) 근거 인용"]
-    else:
-        q_low = question.lower()
-        if "스마트냉장고" in q_low or "구내식당" in q_low or "aeo" in q_low:
-            judgment = "NOT"
-            confidence = 0.93
-            q_path = [
-                "Q1 특정 가능? → 예",
-                "Q2 대문(IT 투자 해당)? → 아니오 (생활가전·무관 인증 제외)",
-                "Q5 코드 확정 → NOT (공시 제외)",
-            ]
-            rejected = ["IT/IS 제외 사유: 정보기술·정보보호 핵심 활동과 무관한 복리후생/일반 인증 비용"]
-            counterexample = "반례: 전산실 전용 보안·모니터링 설비나 ISMS-P·ISO27001 인증비라면 IS/IT 검토 대상입니다."
-        elif "보안관제" in q_low and "인터넷회선" in q_low:
-            judgment = "IS"
-            confidence = 0.91
-            q_path = [
-                "Q1 특정 가능? → 예 (복합 비교 질의)",
-                "Q2 대문(IT)? → 둘 다 예",
-                "Q3 안방(IS)? → 보안관제 전용회선=예(IS), 일반 인터넷회선비=아니오(IT만)",
-            ]
-            rejected = ["일반 인터넷회선비는 보안 전용 목적이 아니므로 IS 탈락 → IT로 분류"]
-            counterexample = "반례: 보안관제와 일반 업무 트래픽이 혼용되어 분리가 불가능하면 보수적으로 IT로만 분류합니다."
-        elif "정보보호" in q_low and "교육" in q_low:
-            judgment = "IS"
-            confidence = 0.92
-            q_path = [
-                "Q1 특정 가능? → 예",
-                "Q2 대문(IT)? → 예",
-                "Q3 안방(IS)? → 예 (정보보호 전문·인식제고 교육)",
-            ]
-            rejected = ["일반 직무교육·어학·법정의무(성희롱 등) 교육은 IT/IS 모두 탈락(NOT)"]
-            counterexample = "반례: 보안 주제가 없는 일반 사내 직무교육비는 공시 투자액에서 제외됩니다."
-        elif "cctv" in q_low:
-            if "증빙" in q_low and ("서버실" in q_low or "전산실" in q_low or "정보보호" in q_low):
-                judgment = "IS"
-                confidence = 0.89
-                q_path = ["Q1 특정 가능 → Q2 IT=Y → Q3 정보보호 목적 증빙 가능 → IS 인정"]
-            else:
-                judgment = "GREY"
-                confidence = 0.70
-                q_path = [
-                    "Q1 특정 가능? → 예 (CCTV)",
-                    "Q2 대문(IT)? → 예 (일반 물리보안 시 IT 검토)",
-                    "Q3 안방(IS)? → 보류(P): 정보보호 자산 보안 목적 증빙 여부 확인 필요",
-                ]
-                clarify_options = [
-                    "전산실·정보보호 자산 보호 목적이며 계약서/설치도면 증빙이 가능한 경우 (→ IS)",
-                    "목적 증빙이 어렵거나 일반 시설 출입 관리용인 경우 (→ IT만 인정 또는 제외)",
-                ]
-            rejected = ["영상촬영·음향·소방설비는 전산실용이라도 불인정"]
-            counterexample = "반례: 정보보호 목적 증빙이 없으면 IS에서 제외되고 IT로만 인정됩니다(가이드라인 p.60)."
-        elif "에어컨" in q_low:
-            if "서버실" in q_low or "전산실" in q_low:
-                judgment = "IT"
-                confidence = 0.84
-                q_path = [
-                    "Q1 특정 가능? → 예 (서버실 에어컨)",
-                    "Q2 대문(IT)? → 예 (전산장비 가동 유지 목적 항온항습·냉방 증빙 시 IT 검토)",
-                    "Q3 안방(IS)? → 아니오 (보안 기능 없음 → IT만)",
-                ]
-                rejected = ["IS 탈락: 정보보호 전용 기능이 아님", "NOT 탈락: 사무실 냉방이 아닌 서버실 전용 설비"]
-                counterexample = "반례: 일반 사무실·회의실에 설치한 에어컨이면 IT 투자액에서도 제외(NOT)됩니다."
-            else:
-                judgment = "GREY"
-                confidence = 0.55
-                q_path = ["Q1 설치 장소 불명 → 서버실 전용 여부 확인 필요(GREY 보류)"]
-                clarify_options = [
-                    "서버실(전산실) 전용 항온항습·냉방설비인 경우",
-                    "일반 사무실·공용공간 냉난방용인 경우",
-                ]
+    if intent == "system_info":
+        official = [d for d in docs if d.get("legal_status") == "current" and d.get("doc_type") in ("guideline", "faq")]
+        judgment = "INFO" if official else "UNK"
+        q_path = ["의도 분류: 제도 질문 → official_only(가이드라인·FAQ current) 공식 근거만 인용"]
+        candidates = []
+    elif not candidates:
+        crit_docs = [d for d in docs if d.get("doc_type") == "judgment_rule"][:3]
+        if intent == "criteria_info" and docs:
+            judgment = "INFO"
+            q_path = ["기준 질문 → 사전 등록 품목 없음 → 검색된 근거 요약만 제공(판정 없음)"]
         else:
-            # 일반 근거 존재 시 첫 매칭 용어 또는 INFO 반환
-            if matched_terms and matched_terms[0].get("is_judgment") == "Y":
-                judgment = "IS"
-                confidence = 0.82
-            elif matched_terms and matched_terms[0].get("it_judgment") == "Y":
-                judgment = "IT"
-                confidence = 0.82
-            else:
-                judgment = "INFO" if docs else "GREY"
-                confidence = 0.76 if docs else 0.40
-            q_path = [f"근거 {len(evidence_codes)}건 검증 완료 → {judgment}"]
+            judgment = "GREY" if docs else "UNK"
+            q_path = ["Q1 특정 가능? → 용어 사전에 등록된 품목이 없음 → 검색 기반 후보만 제시(확정 금지)"]
+            for d in crit_docs:
+                crit = store.get_criterion(d.get("criterion_id") or "") or {}
+                if crit:
+                    clarify_options.append(
+                        f"{crit['criterion_id']} {crit.get('criterion_name')}에 해당하는 경우 "
+                        f"(IT={crit.get('it_judgment')}, IS={crit.get('is_judgment')})"
+                    )
+            clarify_options.append("품목명·계정과목·사용 목적을 구체적으로 적어 다시 질문해 주세요.")
+    else:
+        docs = _dedupe_docs(_evidence_docs(store, candidates, preset) + docs)
+        by_id = {c["criterion_id"]: c for c in candidates}
+        labels = [item["label"] for item in items]
+        if input_type == "single_word":
+            judgment = "GREY"
+        elif len(set(labels)) == 1:
+            judgment = labels[0]
+        elif "GREY" in labels:
+            judgment = "GREY"
+        else:
+            judgment = "SPLIT"
+
+        if input_type == "single_word":
+            q_path.append("입력 유형: 단일 단어 → 하나로 확정하지 않고 기준별 조건표 제시")
+        for cand in candidates:
+            q_path.extend(
+                [
+                    f"Q1 특정 가능? → 예: '{', '.join(dict.fromkeys(cand['terms']))}' → {cand['criterion_id']} "
+                    f"{cand['criterion_name']} (자체 기준)",
+                    f"Q2 정보기술(IT) 해당? → {_yn(cand['it_judgment'], cand.get('condition'))}",
+                    f"Q3 정보보호(IS) 해당? → {_yn(cand['is_judgment'], cand.get('condition'))}",
+                    f"Q5 판정 → {cand['label']}",
+                ]
+            )
+            if cand["label"] == "GREY":
+                clarify_options.extend(_condition_options(cand))
+            elif input_type == "single_word":
+                clarify_options.append(
+                    f"[{cand['criterion_id']}] {cand['criterion_name']} 용도로 쓰는 경우 → {cand['label']}"
+                )
+
+        for item in items:
+            if item.get("ambiguous"):
+                names = " · ".join(f"{cid}({by_id[cid]['label']})" for cid in item["criteria"])
+                conflicts.append(f"'{item['term']}'이(가) 여러 기준에 걸립니다: {names} → 계정·부서·목적으로 선택 필요")
+        if judgment == "SPLIT":
+            q_path.append("항목별 판정이 서로 다름 → 하나로 합치지 않고 항목별로 분리해 안내")
+
+        notes = [c["note"] for c in candidates if c.get("note")]
+        if notes:
+            counterexample = f"기준 비고({candidates[0]['criterion_id']}): {notes[0]}"
+
+    # 근거코드 검증: 등록된 코드만 인용, 참고(reference) 코드는 확정 근거와 분리
+    evidence_codes: list[str] = []
+    reference_codes: list[str] = []
+    for d in docs:
+        code = d.get("evd_code")
+        if not code or not store.has_evidence(code):
+            continue
+        target = reference_codes if d.get("legal_status") == "reference" else evidence_codes
+        if code not in target:
+            target.append(code)
+    for cand in candidates:
+        for code in cand.get("evd_codes", []):
+            if store.has_evidence(code) and code not in evidence_codes:
+                evidence_codes.append(code)
+        for code in cand.get("reference_evd_codes", []):
+            if store.has_evidence(code) and code not in reference_codes:
+                reference_codes.append(code)
+
+    if judgment in ("IT", "IS", "NOT", "SPLIT") and not evidence_codes:
+        q_path.append("근거 검증 → 등록된 공식 근거코드 없음 → 확정 금지(GREY)")
+        judgment = "GREY"
+    confidence = _confidence(candidates, judgment, len(evidence_codes)) if candidates else (
+        0.8 if judgment == "INFO" and evidence_codes else (0.35 if judgment == "GREY" else 0.2)
+    )
 
     elapsed = time.time() - start
     logs = list(state.get("logs", [])) + [
-        f"[verify_evidence] judgment={judgment}, confidence={confidence:.2f}, "
-        f"evd={len(evidence_codes)}건, conflicts={len(conflicts)}건 ({elapsed:.2f}s)"
+        f"[verify_evidence] judgment={judgment}, confidence={confidence:.2f}, 후보 {len(candidates)}건, "
+        f"evd={len(evidence_codes)}건, 참고 {len(reference_codes)}건, conflicts={len(conflicts)}건 ({elapsed:.2f}s)"
     ]
     metrics = dict(state.get("metrics", {}))
     metrics["verify_time"] = elapsed
 
     return {
+        "matched_terms": matched,
+        "candidates": candidates,
+        "items": items,
+        "reranked_documents": docs,
         "evidence_codes": evidence_codes,
+        "reference_codes": reference_codes,
         "conflicts": conflicts,
         "judgment": judgment,
         "confidence": confidence,
@@ -809,21 +867,51 @@ def route_after_verify(state: AdvisorRAGState) -> str:
 
 
 # ---------------------------------------------------------------- 최종 답변 · 보류 · 결과 노드
+def _citation_tag(d: dict) -> str:
+    if d.get("doc_type") == "judgment_rule":
+        return "[자체 기준]"
+    if d.get("doc_type") == "figure" and d.get("hitl_status") in ("approved", "corrected"):
+        return "[그림 사람 검증]"
+    if d.get("legal_status") == "reference":
+        return "[참고·실무교육]"
+    return "[공식 근거]"
+
+
 def _format_citations(state: AdvisorRAGState) -> str:
     docs = state.get("reranked_documents") or []
-    codes = state.get("evidence_codes") or []
     lines = []
     for d in docs:
-        tag = "[자체 기준]" if d.get("doc_type") == "judgment_rule" else "[공식 근거]"
-        if d.get("legal_status") == "reference":
-            tag = "[참고·실무교육]"
-        if d.get("doc_type") == "figure" and d.get("hitl_status") in ("approved", "corrected"):
-            tag = "[그림 HITL 검증완료]"
-        lines.append(f"- {tag} {d.get('source', d.get('evd_code', ''))}")
-    if not lines and codes:
-        for c in codes:
-            lines.append(f"- [{c}]")
+        source = d.get("source", d.get("evd_code", ""))
+        tag = _citation_tag(d)
+        lines.append(f"- {source}" if source.startswith(tag) else f"- {tag} {source}")
+    shown = {d.get("evd_code") for d in docs}
+    extra = [c for c in (state.get("evidence_codes") or []) if c not in shown]
+    if extra:
+        lines.append("- [공식 근거 추가] " + ", ".join(extra))
+    refs = [c for c in (state.get("reference_codes") or []) if c not in shown]
+    if refs:
+        lines.append("- [참고·확정 근거 아님] " + ", ".join(refs))
     return "\n".join(lines) if lines else "- (등록된 근거 없음)"
+
+
+def _candidate_table(state: AdvisorRAGState) -> list[str]:
+    candidates = state.get("candidates") or []
+    if not candidates:
+        return []
+    lines = [
+        "| 기준ID | 기준명 | 걸린 용어 | IT | IS | 판정 | 확인조건 · 증빙 없을 때 기본값 |",
+        "| :--- | :--- | :--- | :---: | :---: | :---: | :--- |",
+    ]
+    for c in candidates:
+        cond = c.get("condition") or "-"
+        if c.get("default_it") or c.get("default_is"):
+            cond += f" (기본값 IT={c.get('default_it') or '-'}, IS={c.get('default_is') or '-'})"
+        lines.append(
+            f"| `{c['criterion_id']}` | {c['criterion_name']} | {', '.join(dict.fromkeys(c['terms']))} | "
+            f"{c['it_judgment']} | {c['is_judgment']} | **{c['label']}** | {cond} |"
+        )
+    lines.append("")
+    return lines
 
 
 def generate_answer_node(state: AdvisorRAGState) -> dict:
@@ -832,11 +920,12 @@ def generate_answer_node(state: AdvisorRAGState) -> dict:
     context = state.get("compressed_context", "")
     judgment = state.get("judgment", "INFO")
     citations = _format_citations(state)
+    table = _candidate_table(state)
     start = time.time()
 
     llm_answer = ""
     llm = get_llm()
-    if llm is not None and context:
+    if llm is not None and (context or table):
         try:
             from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -844,30 +933,32 @@ def generate_answer_node(state: AdvisorRAGState) -> dict:
                 [
                     SystemMessage(
                         content=(
-                            "당신은 정보보호 공시 판별 Advisor입니다. 제공된 참고 문서의 근거만 사용해 "
-                            "한국어로 간결히 답하세요. 문서에 없는 내용은 추측하지 말고, "
-                            "'자체 기준'과 '공식 근거(EVD 코드)'를 명확히 구분해 표기하세요."
+                            "당신은 정보보호 공시 판별 Advisor입니다. 아래 '기준표 판정'을 바꾸지 말고, 제공된 근거만 사용해 "
+                            "한국어로 간결히 설명하세요. 문서에 없는 내용은 추측하지 말고, '자체 기준'과 '공식 근거(EVD 코드)'를 "
+                            "구분해 표기하세요."
                         )
                     ),
-                    HumanMessage(content=f"질문: {question}\n예비 판정: {judgment}\n\n참고 근거:\n{context}"),
+                    HumanMessage(
+                        content=f"질문: {question}\n기준표 판정: {judgment}\n" + "\n".join(table) + f"\n\n참고 근거:\n{context}"
+                    ),
                 ]
             )
             llm_answer = clean_answer(resp.content)
         except Exception:
             llm_answer = ""
 
+    header = f"**판별 결과: `{judgment}`** (신뢰도 {state.get('confidence', 0.0):.0%})\n"
     if llm_answer:
-        answer = f"{llm_answer}\n\n**인용 근거**\n{citations}"
+        answer = header + "\n" + "\n".join(table) + f"\n{llm_answer}\n\n**인용 근거**\n{citations}"
     else:
-        summary_lines = [d["content"] for d in (state.get("reranked_documents") or [])[:2]]
-        body = "\n".join(f"- {line}" for line in summary_lines) if summary_lines else "근거 문서를 확인해 주세요."
-        answer = (
-            f"**판별 결과: `{judgment}`** (신뢰도 {state.get('confidence', 0.8):.0%})\n\n"
-            f"{body}\n\n"
-            f"**인용 근거**\n{citations}"
-        )
-        if state.get("counterexample"):
-            answer += f"\n\n**반례 참고**: {state['counterexample']}"
+        if table:
+            body = "\n".join(table)
+        else:
+            summary_lines = [d["content"][:300] for d in (state.get("reranked_documents") or [])[:2]]
+            body = "\n".join(f"- {line}" for line in summary_lines) if summary_lines else "근거 문서를 확인해 주세요."
+        answer = f"{header}\n{body}\n\n**인용 근거**\n{citations}"
+    if state.get("counterexample"):
+        answer += f"\n\n**반례·비고**: {state['counterexample']}"
 
     elapsed = time.time() - start
     logs = list(state.get("logs", [])) + [f"[generate_answer] 확정 답변 생성 ({elapsed:.2f}s)"]
@@ -877,36 +968,33 @@ def generate_answer_node(state: AdvisorRAGState) -> dict:
 
 
 def grey_hold_node(state: AdvisorRAGState) -> dict:
-    """근거 부족·충돌·조건부(P) 항목에 대해 조건별 분류표 및 되묻기 HITL 안내를 생성한다."""
+    """근거 부족·충돌·조건부(P) 항목에 대해 기준별 조건표 및 되묻기 HITL 안내를 생성한다."""
     question = state["question"]
     judgment = state.get("judgment", "GREY")
-    matched = state.get("matched_terms") or []
     citations = _format_citations(state)
     options = state.get("clarify_options") or []
     start = time.time()
 
     lines = [f"**판별 상태: `{judgment}` (사람 확인 · 조건 보완 필요)**\n"]
-    if matched:
-        lines.append("| 용어 | 기준ID | IT | IS | 적용 조건 |")
-        lines.append("| :--- | :--- | :---: | :---: | :--- |")
-        for m in matched:
-            lines.append(
-                f"| {m['term']} | `{m['criterion_id']}` | {m['it_judgment']} | {m['is_judgment']} | {m['condition']} |"
-            )
-        lines.append("")
+    table = _candidate_table(state)
+    if table:
+        lines.extend(table)
     else:
-        lines.append(f"'{question}'에 대해 확정 가능한 등록 근거가 부족하거나 조건 확인이 필요합니다.\n")
+        lines.append(f"'{question}'에 대해 확정 가능한 등록 기준이 없거나 근거가 부족합니다.\n")
 
     if options:
         lines.append("**추가 확인 선택지 (HITL)**")
-        for opt in options:
-            lines.append(f"- {opt}")
+        lines.extend(f"- {opt}" for opt in options)
         lines.append("")
 
     if state.get("conflicts"):
         lines.append("**충돌 경고**")
-        for c in state["conflicts"]:
-            lines.append(f"- {c}")
+        lines.extend(f"- {c}" for c in state["conflicts"])
+        lines.append("")
+
+    if state.get("rejected_alternatives"):
+        lines.append("**탈락 대안**")
+        lines.extend(f"- {r}" for r in state["rejected_alternatives"])
         lines.append("")
 
     lines.append("**관련 근거**\n" + citations)

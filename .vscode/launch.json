@@ -1,0 +1,59 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Backend: FastAPI (uvicorn :8017)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "uvicorn",
+            "args": ["main:api", "--host", "0.0.0.0", "--port", "8017", "--reload"],
+            "cwd": "${workspaceFolder}/backend",
+            "envFile": "${workspaceFolder}/.env",
+            "env": { "BACKEND_PORT": "8017" },
+            "justMyCode": true
+        },
+        {
+            "name": "Frontend: Streamlit (:8517)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "streamlit",
+            "args": ["run", "frontend/app.py", "--server.port", "8517", "--server.address", "0.0.0.0", "--browser.gatherUsageStats", "false"],
+            "cwd": "${workspaceFolder}",
+            "env": { "BACKEND_URL": "http://127.0.0.1:8017" },
+            "justMyCode": true
+        },
+        {
+            "name": "BuildDB: Ollama bge-m3 빌드 + 검증",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/build_db/BuildDB.py",
+            "args": ["--pack-dir", "data/pack/KISA_2025.2", "--out-dir", "vectorstore", "--embed-backend", "ollama", "--embed-model", "bge-m3", "--verify"],
+            "cwd": "${workspaceFolder}",
+            "envFile": "${workspaceFolder}/.env",
+            "justMyCode": true
+        },
+        {
+            "name": "Eval: 정답셋 배치 평가",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/eval/run_ragas_eval.py",
+            "cwd": "${workspaceFolder}",
+            "envFile": "${workspaceFolder}/.env",
+            "justMyCode": true
+        },
+        {
+            "name": "Tests: 현재 파일",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}/tests",
+            "justMyCode": true
+        }
+    ],
+    "compounds": [
+        {
+            "name": "Backend + Frontend",
+            "configurations": ["Backend: FastAPI (uvicorn :8017)", "Frontend: Streamlit (:8517)"]
+        }
+    ]
+}

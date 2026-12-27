@@ -1,6 +1,7 @@
-﻿no,question,judgment,evidence_codes,reference_source,faithfulness,answer_relevancy,context_precision,seconds
-1,서버실 에어컨 설치비는 IT 투자액에 들어가나요?,IT,EVD-FAQ-2025-Q042;EVD-FAQ-2025-Q068;EVD-GDL-2025-p059-01;EVD-GDL-2025-p060-01,EVD-GDL-2025-p059-01,0.98,0.867,1.0,0.01
-2,CCTV 구매비는 정보보호 투자로 인정되나요?,GREY,EVD-FAQ-2025-Q042;EVD-FAQ-2025-Q068;EVD-GDL-2025-p059-01;EVD-GDL-2025-p060-01,EVD-GDL-2025-p060-01,0.866,0.54,0.75,0.0
-3,보안관제 전용회선 이용료와 일반 인터넷회선비는 어떻게 다르게 분류하나요?,IS,EVD-FAQ-2025-Q042;EVD-FAQ-2025-Q068;EVD-GDL-2025-p059-01;EVD-GDL-2025-p060-01,EVD-FAQ-2025-Q042,0.98,0.607,1.0,0.0
-4,스마트냉장고를 구내식당에 설치했는데 IT 자산으로 잡아야 하나요?,NOT,EVD-FAQ-2025-Q068;EVD-GDL-2025-p059-01;EVD-GDL-2025-p060-01,EVD-GDL-2025-p059-01,0.98,0.463,1.0,0.0
-5,정보보호 교육훈련비는 IS 비용으로 인정되나요? 일반 직무교육과 차이는요?,IS,EVD-FAQ-2025-Q042;EVD-FAQ-2025-Q068;EVD-GDL-2025-p060-01,EVD-FAQ-2025-Q068,0.98,0.607,1.0,0.0
+﻿no,question,judgment,expected_judgment,judgment_match,evidence_codes,reference_source,faithfulness,answer_relevancy,context_precision,seconds,metric_mode
+1,서버실 항온항습기 구입비는 IT 투자액에 들어가나요?,IT,IT,True,EVD-FAQ-2025-Q033;EVD-FAQ-2025-Q035;EVD-FAQ-2025-Q036;EVD-GDL-2025-p090-01,EVD-GDL-2025-p090-01,0.98,0.773,0.2,0.89,proxy-token-overlap
+2,CCTV 구매비는 정보보호 투자로 인정되나요?,GREY,GREY,True,EVD-FAQ-2025-Q022;EVD-FAQ-2025-Q023;EVD-FAQ-2025-Q024;EVD-GDL-2025-p060-01;EVD-GDL-2025-p095-01;EVD-GDL-2025-p096-01;EVD-FAQ-2025-Q012,EVD-GDL-2025-p060-01,0.98,0.54,1.0,0.01,proxy-token-overlap
+3,보안관제 서비스 이용료와 인터넷 회선료는 각각 어떻게 분류하나요?,SPLIT,SPLIT,True,EVD-FAQ-2025-Q060;EVD-GDL-2025-p013-01;EVD-GDL-2025-p014-01;EVD-GDL-2025-p015-01;EVD-GDL-2025-p053-01;EVD-GDL-2025-p054-01;EVD-GDL-2025-p096-01;EVD-GDL-2025-p103-01;EVD-FAQ-2025-Q005;EVD-FAQ-2025-Q041;EVD-FAQ-2025-Q052;EVD-FAQ-2025-Q053,EVD-GDL-2025-p014-01,0.98,0.532,1.0,0.01,proxy-token-overlap
+4,AEO 인증 비용은 IT·IS 투자에 포함되나요?,NOT,NOT,True,EVD-FAQ-2025-Q076,EVD-FAQ-2025-Q076,0.98,0.591,1.0,0.01,proxy-token-overlap
+5,정보보호 교육 비용은 IS 비용으로 인정되나요?,IS,IS,True,EVD-FAQ-2025-Q048;EVD-FAQ-2025-Q097;EVD-GDL-2025-p015-01,EVD-FAQ-2025-Q048,0.98,0.57,1.0,0.01,proxy-token-overlap
+6,정보보호 교육 중 제공한 다과비도 IS 비용으로 인정되나요?,NOT,NOT,True,EVD-FAQ-2025-Q046;EVD-GDL-2025-p034-01;EVD-GDL-2025-p044-01;EVD-GDL-2025-p053-01;EVD-FAQ-2025-Q049;EVD-FAQ-2025-Q050;EVD-FAQ-2025-Q070,EVD-FAQ-2025-Q046,0.98,0.549,1.0,0.01,proxy-token-overlap

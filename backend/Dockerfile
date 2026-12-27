@@ -12,11 +12,14 @@ FROM python:3.11-slim
 WORKDIR /app
 COPY --from=builder /install /usr/local
 COPY backend/ /app/
-COPY data/ /data/
+COPY build_db/ /opt/advisor/build_db/
+COPY data/pack/ /data/pack/
 ENV OLLAMA_URL=http://sdt-ollama-class:11434 \
     DATA_DIR=/data \
     VECTORSTORE_DIR=/vectorstore \
     SQLITE_PATH=/sqlite/advisor.sqlite3 \
+    ADVISOR_ROOT=/opt/advisor \
+    ADVISOR_PACK_DIR=/data/pack/KISA_2025.2 \
     PYTHONUNBUFFERED=1
 EXPOSE 8000
 CMD ["uvicorn", "main:api", "--host", "0.0.0.0", "--port", "8000"]

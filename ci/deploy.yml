@@ -36,6 +36,9 @@ jobs:
           USE_LOCAL_LLM: "false"
         run: pytest -q
 
+      - name: BuildDB 다층 인덱스 스모크 (mock 임베더 · numpy · 완료 기준 8종)
+        run: python build_db/BuildDB.py --pack-dir data/pack/KISA_2025.2 --out-dir tmp_ci_store --embed-backend mock-deterministic --vector-backend numpy --tokenizer regex --verify
+
       - name: Docker 이미지 빌드 검증 (Backend / Frontend)
         run: |
           docker build -t this-isit-advisor-backend:ci -f backend/Dockerfile .

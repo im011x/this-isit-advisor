@@ -1,0 +1,14 @@
+# 개발 서버(VS Code Remote) 전체 의존성 — Python 3.11 venv 기준
+# 사용: python3.11 -m venv .venv && . .venv/bin/activate && pip install -r requirements-dev.txt
+-r backend/requirements.txt
+-r frontend/requirements.txt
+-r build_db/requirements.txt
+
+# 테스트 · 린트
+pytest
+flake8
+
+# 선택: S-05 그림 썸네일(--render-figures) · Cross-Encoder 재순위(USE_RERANKER=true) · 실제 RAGAS
+# pymupdf
+# sentence-transformers
+# ragas
