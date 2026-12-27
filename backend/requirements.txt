@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+pydantic
+numpy
+requests
+httpx
+langchain-core
+langchain-ollama
+langgraph
+python-dotenv

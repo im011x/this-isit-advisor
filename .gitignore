@@ -28,7 +28,11 @@ models/
 *.xls
 *.csv
 !data/synthetic/*.csv
+!eval/eval_set.csv
 !eval/ragas_results.csv
+
+# 내부 기획·설계 문서 폴더 (로컬 보관, GitHub 업로드 제외)
+plan/
 
 # 로그 / 빌드 / 임시 파일
 logs/
@@ -36,5 +40,6 @@ dist/
 build/
 *.log
 *.tmp
+deploy.tar
 .DS_Store
 Thumbs.db

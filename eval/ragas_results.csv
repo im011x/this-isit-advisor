@@ -1,0 +1,6 @@
+﻿no,question,judgment,evidence_codes,reference_source,faithfulness,answer_relevancy,context_precision,seconds
+1,서버실 에어컨 설치비는 IT 투자액에 들어가나요?,IT,EVD-FAQ-2025-Q042;EVD-FAQ-2025-Q068;EVD-GDL-2025-p059-01;EVD-GDL-2025-p060-01,EVD-GDL-2025-p059-01,0.98,0.867,1.0,0.01
+2,CCTV 구매비는 정보보호 투자로 인정되나요?,GREY,EVD-FAQ-2025-Q042;EVD-FAQ-2025-Q068;EVD-GDL-2025-p059-01;EVD-GDL-2025-p060-01,EVD-GDL-2025-p060-01,0.866,0.54,0.75,0.0
+3,보안관제 전용회선 이용료와 일반 인터넷회선비는 어떻게 다르게 분류하나요?,IS,EVD-FAQ-2025-Q042;EVD-FAQ-2025-Q068;EVD-GDL-2025-p059-01;EVD-GDL-2025-p060-01,EVD-FAQ-2025-Q042,0.98,0.607,1.0,0.0
+4,스마트냉장고를 구내식당에 설치했는데 IT 자산으로 잡아야 하나요?,NOT,EVD-FAQ-2025-Q068;EVD-GDL-2025-p059-01;EVD-GDL-2025-p060-01,EVD-GDL-2025-p059-01,0.98,0.463,1.0,0.0
+5,정보보호 교육훈련비는 IS 비용으로 인정되나요? 일반 직무교육과 차이는요?,IS,EVD-FAQ-2025-Q042;EVD-FAQ-2025-Q068;EVD-GDL-2025-p060-01,EVD-FAQ-2025-Q068,0.98,0.607,1.0,0.0

@@ -1,0 +1,83 @@
+# This ISIT Advisor CI/CD 워크플로우 사본 (실제 실행 파일: .github/workflows/deploy.yml)
+name: this-isit-advisor CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 코드 받기
+        uses: actions/checkout@v4
+
+      - name: 파이썬 3.11 준비
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 검사 · 테스트 도구 설치
+        run: pip install flake8 pytest numpy fastapi pydantic httpx
+
+      - name: 문법 · 스타일 검사 (flake8)
+        run: flake8 .
+
+      - name: 단위 · 스모크 테스트 (pytest)
+        env:
+          USE_LOCAL_LLM: "false"
+        run: pytest -q
+
+      - name: Docker 이미지 빌드 검증 (Backend / Frontend)
+        run: |
+          docker build -t this-isit-advisor-backend:ci -f backend/Dockerfile .
+          docker build -t this-isit-advisor-frontend:ci -f frontend/Dockerfile .
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && vars.H200_DEPLOY == 'on'
+    runs-on: [self-hosted, Windows, X64, h200-deploy]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: 서버 SSH 접속 확인
+        run: ssh -o BatchMode=yes -o ConnectTimeout=10 h200 "echo SSH_OK && whoami && hostname"
+
+      - name: 코드 받기
+        uses: actions/checkout@v4
+
+      - name: 배포 패키지 압축 (.git · 로컬 데이터 제외)
+        run: tar -cvf deploy.tar --exclude=.git --exclude=deploy.tar --exclude=plan --exclude=vectorstore .
+
+      - name: 서버 전송
+        run: scp -o BatchMode=yes deploy.tar h200:~/deploy-advisor.tar
+
+      - name: 컨테이너 정리 · 압축 해제 · .env 적용
+        run: >-
+          ssh -o BatchMode=yes h200
+          'docker rm -f this-isit-advisor-backend-$USER this-isit-advisor-frontend-$USER 2>/dev/null;
+          rm -rf ~/llm/deploy/this-isit-advisor && mkdir -p ~/llm/deploy/this-isit-advisor &&
+          tar -xf ~/deploy-advisor.tar -C ~/llm/deploy/this-isit-advisor && rm ~/deploy-advisor.tar &&
+          cp ~/llm/.h200-deploy/.env.advisor ~/llm/deploy/this-isit-advisor/.env'
+
+      - name: Docker Compose 기동
+        run: ssh -o BatchMode=yes h200 'cd ~/llm/deploy/this-isit-advisor && docker compose up -d --build'
+
+      - name: 컨테이너 상태 확인
+        run: ssh -o BatchMode=yes h200 'cd ~/llm/deploy/this-isit-advisor && docker compose ps'
+
+      - name: 백엔드 /health 확인
+        run: >-
+          ssh -o BatchMode=yes h200
+          'cd ~/llm/deploy/this-isit-advisor && set -a && . ./.env && set +a &&
+          for i in $(seq 1 30); do curl -sf localhost:$BACKEND_PORT/health && exit 0; sleep 5; done; exit 1'

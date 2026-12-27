@@ -1,0 +1,60 @@
+# This ISIT Advisor Docker Compose (백엔드 FastAPI + 프론트엔드 Streamlit)
+# 준비: cp .env.example .env 후 포트/환경값 조정
+# 실행: docker compose up -d --build
+# 확인: docker compose ps / docker compose logs -f backend
+# 종료: docker compose down
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: this-isit-advisor-backend:${USER:-s12}
+    container_name: this-isit-advisor-backend-${USER:-s12}
+    ports:
+      - "${BACKEND_PORT:-8117}:8000"
+    environment:
+      - OLLAMA_URL=${OLLAMA_URL:-http://sdt-ollama-class:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3.5:4b}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-bge-m3}
+      - JUDGE_MODEL=${JUDGE_MODEL:-qwen3.5:9b}
+      - USE_LOCAL_LLM=${USE_LOCAL_LLM:-true}
+      - DATA_DIR=/data
+      - VECTORSTORE_DIR=/vectorstore
+      - SQLITE_PATH=/sqlite/advisor.sqlite3
+      - ADVISOR_AUTH_SECRET=${ADVISOR_AUTH_SECRET:-change-this-local-secret-key}
+      - ADVISOR_DEFAULT_ADMIN_PW=${ADVISOR_DEFAULT_ADMIN_PW:-admin1234!}
+      - ADVISOR_DEFAULT_USER_PW=${ADVISOR_DEFAULT_USER_PW:-user1234!}
+    volumes:
+      - ./backend:/app
+      - ./data:/data
+      - advisor_vectorstore:/vectorstore
+      - advisor_sqlite:/sqlite
+      - advisor_models:/models
+    command: uvicorn main:api --host 0.0.0.0 --port 8000 --reload
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: this-isit-advisor-frontend:${USER:-s12}
+    container_name: this-isit-advisor-frontend-${USER:-s12}
+    ports:
+      - "${FRONTEND_PORT:-8617}:8501"
+    environment:
+      - BACKEND_URL=http://this-isit-advisor-backend-${USER:-s12}:8000
+    volumes:
+      - ./frontend:/app
+    depends_on:
+      - backend
+
+# 모델 · Vector DB · SQLite 볼륨 분리 (컨테이너 재생성 시 데이터 보존)
+volumes:
+  advisor_vectorstore:
+  advisor_sqlite:
+  advisor_models:
+
+# 외부 공용 네트워크(sdt-class-net) 연결: 로컬 단독 실행 시 docker network create sdt-class-net 선행
+networks:
+  default:
+    name: sdt-class-net
+    external: true

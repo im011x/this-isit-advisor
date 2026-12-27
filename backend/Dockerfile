@@ -1,0 +1,22 @@
+# This ISIT Advisor 백엔드 멀티 스테이지 Dockerfile
+# 빌드: docker build -t this-isit-advisor-backend:$USER -f backend/Dockerfile .
+
+# ---- 1단계 builder: 의존성 패키지 설치 전용
+FROM python:3.11-slim AS builder
+WORKDIR /build
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+# ---- 2단계 runtime: 실행에 필요한 패키지와 코드·가상 샘플만 포함
+FROM python:3.11-slim
+WORKDIR /app
+COPY --from=builder /install /usr/local
+COPY backend/ /app/
+COPY data/ /data/
+ENV OLLAMA_URL=http://sdt-ollama-class:11434 \
+    DATA_DIR=/data \
+    VECTORSTORE_DIR=/vectorstore \
+    SQLITE_PATH=/sqlite/advisor.sqlite3 \
+    PYTHONUNBUFFERED=1
+EXPOSE 8000
+CMD ["uvicorn", "main:api", "--host", "0.0.0.0", "--port", "8000"]

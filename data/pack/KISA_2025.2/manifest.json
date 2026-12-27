@@ -1,0 +1,137 @@
+{
+  "pack_id": "KISA_2025.2",
+  "schema_version": "1.0.0",
+  "created_at": "2026-12-27T06:20:36.838869+00:00",
+  "updated_at": "2026-12-27T07:59:39.582465+00:00",
+  "generator": "this-isit-advisor-pack/1.0.0",
+  "documents": [
+    {
+      "doc_id": "training-2026",
+      "file_name": "2026년 정보보호 공시 실무교육 최종본(배포용).pdf",
+      "title": "정보보호 공시 실무교육 자료 (2026)",
+      "doc_type": "training",
+      "legal_status": "reference",
+      "guideline_year": 2026,
+      "evd_prefix": "EDU",
+      "pages": 116,
+      "size_bytes": 21016746,
+      "sha256": "caf7a92118a3b9945d49f6619ea96f4121d4dff0ccf585fdebddd19a8365e124",
+      "extracted_evidences": 64,
+      "extracted_chunks": 65,
+      "figure_queue_items": 33
+    },
+    {
+      "doc_id": "faq-2025",
+      "file_name": "정보보호_공시_FAQ_사례집_개정본(2025.2.).pdf",
+      "title": "정보보호 공시 FAQ 사례집 (2025)",
+      "doc_type": "faq",
+      "legal_status": "current",
+      "guideline_year": 2025,
+      "evd_prefix": "FAQ",
+      "pages": 62,
+      "size_bytes": 1224618,
+      "sha256": "381468ac44048c0f8d159717001b4319dd1752a59e6742cbc6c6a2de39fa36a1",
+      "extracted_evidences": 120,
+      "extracted_chunks": 120,
+      "figure_queue_items": 0
+    },
+    {
+      "doc_id": "guideline-2025",
+      "file_name": "정보보호_공시_가이드라인_개정본(2025.2.).pdf",
+      "title": "정보보호 공시 가이드라인 (2025)",
+      "doc_type": "guideline",
+      "legal_status": "current",
+      "guideline_year": 2025,
+      "evd_prefix": "GDL",
+      "pages": 105,
+      "size_bytes": 5334976,
+      "sha256": "2143a1b0ea8d9c14e9a3e78c26902146172c33175d2b03ca4d232483f5780d8b",
+      "extracted_evidences": 115,
+      "extracted_chunks": 119,
+      "figure_queue_items": 45
+    }
+  ],
+  "counts": {
+    "documents": 3,
+    "total_pages": 283,
+    "evidences": 299,
+    "rag_chunks": 304,
+    "faq_qa_items": 120,
+    "figure_queue": 78,
+    "criteria": 74,
+    "criteria_chunks": 74,
+    "criteria_terms": 540
+  },
+  "artifacts": [
+    "manifest.json",
+    "evidence_catalog.json",
+    "rag_chunks.jsonl",
+    "figure_review_queue.json",
+    "criteria/criteria_chunks_v1.0.jsonl",
+    "criteria/criteria_terms_v1.0.jsonl",
+    "criteria/CONSUMER_GUIDE.md"
+  ],
+  "notes": {
+    "llm_extractor": "noop-deterministic",
+    "extract_images": false,
+    "distribution_mode": "advisor-public-readonly-snapshot"
+  },
+  "criteria": {
+    "current_version": "v1.0",
+    "releases": [
+      {
+        "version": "v1.0",
+        "published_at": "2026-12-27T06:45:49.616627+00:00",
+        "doc_type": "judgment_rule",
+        "cite_as": "자체 기준",
+        "chunks": "criteria/criteria_chunks_v1.0.jsonl",
+        "chunks_sha256": "025bd100ea7f6337ba54ac07c7000b673251058d014810cfdc7973982204bd84",
+        "terms": "criteria/criteria_terms_v1.0.jsonl",
+        "terms_sha256": "1340ba50fa5c43e9b931b96064c8c7b5222aba6f490c1a6665eb0718ac037907",
+        "counts": {
+          "criteria": 74,
+          "chunks": 74,
+          "evidence_codes": 103,
+          "reference_evidence_codes": 2,
+          "by_change_type": {
+            "유지": 58,
+            "수정": 13,
+            "추가": 3
+          },
+          "by_category": {
+            "IT만 (IS=N)": 22,
+            "IT 보류, IS=N": 9,
+            "IS (IT·IS 모두 Y)": 17,
+            "IT=Y, IS=보류": 4,
+            "IT·IS 보류": 1,
+            "해당없음 (EX)": 21
+          },
+          "terms": 540,
+          "terms_by_grade": {
+            "1": 392,
+            "2": 148
+          },
+          "terms_by_polarity": {
+            "exclude": 38,
+            "include": 502
+          }
+        },
+        "evidence_grade": {
+          "현행": 70,
+          "현행+참고": 4
+        },
+        "review": {
+          "hitl_status": [
+            "approved"
+          ],
+          "reviewers": [
+            "Opus 5.5 (사용자 위임)"
+          ],
+          "reviewed_at": [
+            "2026-12-27"
+          ]
+        }
+      }
+    ]
+  }
+}
