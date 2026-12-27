@@ -10,3 +10,4 @@ langgraph
 python-dotenv
 chromadb
 kiwipiepy
+pymupdf

@@ -70,6 +70,7 @@ flowchart LR
 - **판정은 LLM이 아니라 기준표에서 계산**합니다([build_db/term_matcher.py](../build_db/term_matcher.py)): `it_judgment`/`is_judgment` → `IT · IS · NOT · GREY`, 항목별로 다르면 `SPLIT`, `exclude` 용어는 해당 기준을 탈락시킵니다. LLM(`USE_LOCAL_LLM=true`)은 설명문만 씁니다.
 - 인용 근거코드는 근거 원장에 등록된 것만 통과합니다(`EVD-*`, 승인된 그림, `CRIT-*`). `COM-`/`CASE-` 원장은 아직 없습니다.
 - 백엔드는 인덱스가 없거나 팩 해시가 다르면 기동 시 자동 빌드합니다.
+- 그림 검토 큐에서 근거를 선택하면 백엔드가 `data/raw/`의 공개 PDF에서 해당 페이지를 PNG로 렌더링합니다. 로컬 실행 환경은 `pip install -r requirements-dev.txt`로 PyMuPDF를 설치하고, Docker 실행 환경은 백엔드 이미지를 다시 빌드합니다.
 
 ## 5. 남은 작업 (우선순위)
 
@@ -78,7 +79,6 @@ flowchart LR
 | B-1 | **bge-m3 실빌드 검증** | 2절 | `--verify` 8/8, 정답셋 6문항 `judgment_match=True` |
 | B-2 | **API 권한 적용** | [backend/main.py](../backend/main.py), [frontend/app.py](../frontend/app.py) | `/hitl/figures`(POST)·`/stats`·`/admin/*`는 admin 토큰 필수, `username/role`은 요청 본문이 아니라 토큰에서 추출, 프론트는 `Authorization: Bearer` 전송 |
 | B-3 | **실제 RAGAS 연동** | [backend/ragas_single.py](../backend/ragas_single.py), [eval/run_ragas_eval.py](../eval/run_ragas_eval.py) | 실행 경로는 `ragas` + 로컬 `JUDGE_MODEL`(Ollama), CI는 현행 근사치 유지. 결과 CSV `metric_mode`로 구분 |
-| B-4 | S-05 썸네일 | `BuildDB.py --render-figures`(pymupdf), 백엔드 정적 서빙, 프론트 `st.image` | 그림 큐에서 원본 페이지 이미지를 보고 승인 |
 | B-5 | Public 레포 정리 | [ci/deploy.yml](../ci/deploy.yml) | CD 단계의 사내 배포 정보(SSH 호스트·runner 라벨·서버 경로) 제거 또는 일반화 |
 | B-6 | compose 분리 | [docker-compose.yml](../docker-compose.yml) | 개발(`--reload`·바인드 마운트)과 시연용 분리, 외부 네트워크 선택화 |
 | B-7 | 기본 비밀번호·시크릿 경고 | [backend/auth_stats_db.py](../backend/auth_stats_db.py) | 기본값이면 기동 시 경고(시연 모드 외 실패) |

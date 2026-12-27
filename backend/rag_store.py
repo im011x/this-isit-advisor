@@ -166,9 +166,11 @@ class AdvisorKnowledgeStore:
 
     # ------------------------------------------------------------ S-05 그림 HITL 큐 & 증분 반영
     def list_figures(self) -> list[dict[str, Any]]:
+        sources = {doc["doc_id"]: doc["file_name"] for doc in self.index.run_documents()}
         out = []
         for fig in self.index.figures.values():
             item = dict(fig)
+            item["source_file"] = sources.get(fig["doc_id"])
             item["source_thumbnail"] = fig.get("thumbnail_path")
             out.append(item)
         return out

@@ -8,7 +8,6 @@
 pytest
 flake8
 
-# 선택: S-05 그림 썸네일(--render-figures) · Cross-Encoder 재순위(USE_RERANKER=true) · 실제 RAGAS
-# pymupdf
+# 선택: Cross-Encoder 재순위(USE_RERANKER=true) · 실제 RAGAS
 # sentence-transformers
 # ragas

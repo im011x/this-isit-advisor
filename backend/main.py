@@ -11,14 +11,16 @@ from __future__ import annotations
 import json
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from advisor_common import (
     BACKEND_PORT,
+    DATA_DIR,
     EMBEDDING_MODEL,
     MODEL,
     NODE_LABELS,
@@ -280,6 +282,39 @@ def get_evidence(code: str):
 def list_figure_hitl():
     store = get_store()
     return {"bundle_version": store.bundle_version, "items": store.list_figures()}
+
+
+@api.get("/hitl/figures/{code}/page", response_class=Response, summary="그림 검토용 PDF 원본 페이지")
+def get_figure_page(code: str):
+    import pymupdf
+
+    store = get_store()
+    figure = store.get_figure(code)
+    if figure is None:
+        raise HTTPException(status_code=404, detail="그림 검토 큐에 없는 근거코드입니다.")
+
+    document = next(
+        (doc for doc in store.manifest.get("documents", []) if doc["doc_id"] == figure["doc_id"]),
+        None,
+    )
+    if document is None:
+        raise HTTPException(status_code=404, detail="팩에 등록된 원본 PDF가 없습니다.")
+
+    raw_dir = (Path(DATA_DIR) / "raw").resolve()
+    pdf_path = (raw_dir / document["file_name"]).resolve()
+    if pdf_path.parent != raw_dir or pdf_path.suffix.lower() != ".pdf" or not pdf_path.is_file():
+        raise HTTPException(status_code=404, detail="원본 PDF 파일을 찾을 수 없습니다.")
+
+    try:
+        with pymupdf.open(pdf_path) as pdf:
+            page_number = figure["page"]
+            if not 1 <= page_number <= pdf.page_count:
+                raise HTTPException(status_code=404, detail="원본 PDF에 해당 페이지가 없습니다.")
+            page = pdf[page_number - 1]
+            image = page.get_pixmap(dpi=144, alpha=False).tobytes("png")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail="원본 PDF 페이지를 렌더링할 수 없습니다.") from exc
+    return Response(content=image, media_type="image/png")
 
 
 @api.post("/hitl/figures", summary="S-05 그림 HITL 수정·승인 → 단건 재임베딩 · 버전 갱신")

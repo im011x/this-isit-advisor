@@ -270,9 +270,16 @@ def render_figure_hitl_page() -> None:
         return
     labels = {f"{f['evd_code']} · p.{f.get('page')} · {f.get('hitl_status')}": f for f in pool}
     fig = labels[st.selectbox(f"그림 선택 ({len(pool)}건)", list(labels))]
+    try:
+        preview = requests.get(f"{BACKEND_URL}/hitl/figures/{fig['evd_code']}/page", timeout=10)
+        preview.raise_for_status()
+        source = fig.get("source_file") or "원본 PDF"
+        st.image(preview.content, caption=f"{source} · PDF {fig['page']}쪽", width="stretch")
+    except requests.RequestException:
+        st.warning("원본 PDF 페이지를 불러오지 못했습니다.")
+
     with st.form(f"fig_{fig['evd_code']}"):
         st.markdown(f"**`{fig['evd_code']}`** · p.{fig.get('page')} · 상태: `{fig.get('hitl_status')}`")
-        st.caption(f"원본 썸네일 경로: `{fig.get('source_thumbnail')}`")
         caption = st.text_area(
             "캡션 수정/승인",
             value=fig.get("approved_caption") or fig.get("suggested_caption", ""),
