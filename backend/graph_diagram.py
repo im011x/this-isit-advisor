@@ -17,6 +17,7 @@ SHORT_LABELS = {
     "analyze_query": "질문 분석",
     "term_lookup": "용어 사전 조회",
     "clarify": "되묻기",
+    "faq_answer": "FAQ 답변",
     "tool_calc": "금액 계산",
     "basic_query": "원본 질문 검색",
     "multi_query": "질문 확장",

@@ -22,6 +22,7 @@ from advisor_common import (
 from rag_store import get_store, judgment_label
 from build_db.presets import matches_preset
 from account_match import find_account_match, is_account_name
+from faq_match import find_faq_match, format_faq_answer, subject_of
 from semantic_match import SEMANTIC_CONFIDENCE, find_semantic_match
 
 RERANK_MODEL_NAME = os.environ.get("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
@@ -58,11 +59,12 @@ class AdvisorRAGState(TypedDict, total=False):
     question: str
     input_type: str               # single_word | compound_noun | sentence | ambiguous
     intent: str                   # system_info | criteria_info | item_classify | calc_tool
-    route: str                    # rag | term_lookup | clarify | tool_calc
+    route: str                    # rag | term_lookup | clarify | tool_calc | faq
     search_strategy: str          # basic | multi_query | hyde | hybrid | none
     filter_preset: str            # official_only | with_criteria | with_reference
     matched_terms: list[dict]
     account: dict                 # 제외 계정과목 판정 (없으면 빈 dict)
+    faq: dict                     # 같은 질문의 FAQ와 주체 비교 결과 (없으면 빈 dict)
     semantic: dict                # 사전 미등록 품목의 유사 용어 판정 (없으면 빈 dict)
     candidates: list[dict]        # 기준표 후보 (criterion_id·IT/IS 판정·확인조건·근거코드)
     items: list[dict]             # 항목(용어)별 판정
@@ -101,6 +103,7 @@ def new_state(question: str, filter_preset: str | None = None) -> AdvisorRAGStat
         "filter_preset": filter_preset or "",
         "matched_terms": [],
         "account": {},
+        "faq": {},
         "semantic": {},
         "candidates": [],
         "items": [],
@@ -131,9 +134,46 @@ def new_state(question: str, filter_preset: str | None = None) -> AdvisorRAGStat
 
 # ---------------------------------------------------------------- 입력 유형 · 의도 규칙 분류기
 _SENTENCE_END_RE = re.compile(r"(\?|나요|가요|세요|해요|인가|인지|할까|어떻게|무엇|알려|설명|차이|얼마|합계|계산)")
-_CALC_HINT_RE = re.compile(r"(합계|총액|얼마|계산|집계|전표\s*합)")
+_CALC_HINT_RE = re.compile(r"(합계|총액|얼마(?!나\s*(?:인정|포함|반영|해당))|계산(?!서)|집계|전표\s*합)")
 _SYSTEM_HINT_RE = re.compile(r"(공시\s*제도|의무\s*대상|공시\s*일정|제출\s*기한|미공시|허위공시|과태료|개정\s*시기|6월\s*30일)")
 _CRITERIA_HINT_RE = re.compile(r"(차이는|기준은|원칙|산정\s*방법|증빙\s*기준|분류\s*기준)")
+# 문의(가이드라인 검색)와 판별(IT·IS 판정)을 답변 유형으로 구분하는 단서
+# 1) 자료·서식·방법·이유를 묻는 말: 판별 표현이 함께 있어도 문의로 본다
+_INQUIRY_STRONG_RE = re.compile(
+    r"((어떤|무슨|어느)\s*(형태의?\s*|종류의?\s*)?(자료|서류|증빙|인증서|양식|서식|방식|식으로|절차)"
+    r"|(자료|서류|증빙|양식|절차)\S*\s*(무엇|뭐|뭔|필요|있어야|제출)"
+    r"|어떻게\s*(산정|산출|계산|작성|기재|제출|지정|신고|준비)"
+    r"|(산정|산출|계산|작성|기재|제출|신고)\S*\s*(방법|어떻게)"
+    r"|이유는|이유가|왜\s|제출해도|비식별)"
+)
+# 2) IT·IS 인정 여부를 묻는 말
+_JUDGE_RE = re.compile(
+    r"(인정|포함|해당|들어가|볼\s*수|보아야|봐야|분류|계상|산입|잡아야|추가할\s*수|산정할\s*수|(투자|자산|비용|IT|IS)\s*(인가|인지|이야|야\?|맞))"
+)
+# 3) 판별 표현이 있어도 대상이 투자 항목이 아니라 인력 수·지정 현황·인증 실적·검증 절차인 경우
+_NON_ITEM_TOPIC_RE = re.compile(
+    r"(임직원\s*수|일용직|하청|CISO|CPO|투입\s*공수|투입\s*인원|인증\s*실적|인증\s*내용|인증\s*수수료|사전\s*점검|검증\s*(대상|기간|내용|데이터)"
+    r"|활동(에|으로|을))",
+    re.IGNORECASE,
+)
+_ITEM_TARGET_RE = re.compile(r"(투자|자산|비용|구입비|인건비|이용료|사용료)")
+# 4) 판별 표현이 없을 때만 문의로 보는 약한 단서
+_INQUIRY_WEAK_RE = re.compile(
+    r"(산정|산출|제출|신고|날인|표기|표시|기재|작성|절차|방법|기간(?!통신)|기한|언제|누가|누구|필수|의무|검증|사전\s*점검|공시\S*\s*해야|공시해도)"
+)
+
+
+def is_guideline_inquiry(question: str) -> bool:
+    """IT·IS 판정이 아니라 제도·절차·자료·산정 방법의 설명을 원하는 문의인지 판단한다."""
+    if _INQUIRY_STRONG_RE.search(question):
+        return True
+    if _NON_ITEM_TOPIC_RE.search(question) and not _ITEM_TARGET_RE.search(question):
+        return True
+    if _CALC_HINT_RE.search(question):
+        return False
+    return not _JUDGE_RE.search(question) and bool(_INQUIRY_WEAK_RE.search(question))
+
+
 _AMBIGUOUS_RE = re.compile(r"^(이거\s*돼요\??|비용은요\??|자산인가요\??|보안인가요\??|이것도\s*되나요\??)$")
 AMBIGUOUS_MAX_LEN = 15
 _CONTEXT_HINTS = ("서버실", "전산실", "사무실", "구내식당", "부서", "계정", "증빙", "전용", "일반", "2025", "2026")
@@ -177,6 +217,7 @@ def classify_input_and_intent(question: str) -> dict[str, str]:
         len(q) <= AMBIGUOUS_MAX_LEN
         and not get_store().lookup_terms(q)
         and not (_SYSTEM_HINT_RE.search(q) or _CALC_HINT_RE.search(q) or _CRITERIA_HINT_RE.search(q))
+        and not (_SENTENCE_END_RE.search(q) and is_guideline_inquiry(q))
     ):
         return {
             "input_type": "ambiguous",
@@ -206,6 +247,16 @@ def classify_input_and_intent(question: str) -> dict[str, str]:
         }
 
     # 3) 문장 의도 분류 (Query Routing)
+    # 제도·절차·자료 문의는 판정하지 않고 가이드라인·FAQ를 검색한다 (금액 계산·판별보다 먼저 확인)
+    if _SYSTEM_HINT_RE.search(q) or is_guideline_inquiry(q):
+        return {
+            "input_type": "sentence",
+            "intent": "system_info",
+            "route": "rag",
+            "strategy": "basic",
+            "preset": "official_only",
+        }
+
     if _CALC_HINT_RE.search(q):
         return {
             "input_type": "sentence",
@@ -213,15 +264,6 @@ def classify_input_and_intent(question: str) -> dict[str, str]:
             "route": "tool_calc",
             "strategy": "none",
             "preset": "with_criteria",
-        }
-
-    if _SYSTEM_HINT_RE.search(q):
-        return {
-            "input_type": "sentence",
-            "intent": "system_info",
-            "route": "rag",
-            "strategy": "basic",
-            "preset": "official_only",
         }
 
     if _CRITERIA_HINT_RE.search(q) or ("비교" in q) or ("와 " in q) or ("과 " in q):
@@ -254,11 +296,17 @@ def analyze_query_node(state: AdvisorRAGState) -> dict:
     preset = state.get("filter_preset") or info["preset"]
     if "참고" in question or "실무교육" in question:
         preset = "with_reference"
+    elif info["intent"] == "system_info" and preset == "with_criteria":
+        # 화면은 기본 프리셋(with_criteria)을 항상 보내므로, 문의에서는 자체 기준을 빼고 공식 근거만 검색한다
+        preset = "official_only"
 
     # 사전으로 특정되지 않으면 제외 계정과목을 먼저 보고, 그다음 벡터가 비슷한 사전 용어로 판정을 시도한다
     account: dict = {}
     semantic: dict = {}
-    if info["intent"] == "item_classify":
+    faq = (find_faq_match(get_store(), question) or {}) if info["input_type"] == "sentence" else {}
+    if faq:
+        info = {**info, "route": "faq", "strategy": "none"}
+    elif info["intent"] == "item_classify":
         store = get_store()
         resolved = store.resolve_candidates(store.lookup_terms(question))
         if not resolved["candidates"]:
@@ -289,6 +337,7 @@ def analyze_query_node(state: AdvisorRAGState) -> dict:
         "search_strategy": info["strategy"],
         "filter_preset": preset,
         "account": account,
+        "faq": faq,
         "semantic": semantic,
         "logs": logs,
         "metrics": metrics,
@@ -298,6 +347,8 @@ def analyze_query_node(state: AdvisorRAGState) -> dict:
 # ---------------------------------------------------------------- 1단계 조건부 Edge
 def route_after_analyze(state: AdvisorRAGState) -> str:
     route = state.get("route", "rag")
+    if route == "faq":
+        return "faq_answer"
     if route == "clarify":
         return "clarify"
     if route == "tool_calc":
@@ -375,6 +426,113 @@ def clarify_node(state: AdvisorRAGState) -> dict:
         "answer": answer,
         "logs": logs,
     }
+
+
+_EVD_CODE_RE = re.compile(r"\[*\s*(EVD-[A-Za-z0-9-]+)\s*\]*")
+# LLM이 IT·IS 약어를 반대로 풀어 쓰지 않도록 판정의 뜻을 문장으로 넘긴다
+_JUDGMENT_MEANING = {
+    "IT": "정보기술 투자로 인정된다. 정보보호 투자로는 인정되지 않는다.",
+    "IS": "정보보호 투자로 인정된다. 정보기술 투자에도 포함된다.",
+    "NOT": "정보기술 투자와 정보보호 투자 어느 쪽으로도 인정되지 않는다.",
+    "SPLIT": "항목마다 판정이 다르다. 표의 항목별 판정을 따른다.",
+}
+
+
+def drop_unknown_codes(text: str) -> str:
+    """LLM이 지어낸 근거코드(근거 원장에 없는 EVD 코드)를 답변에서 지운다."""
+    store = get_store()
+    return _EVD_CODE_RE.sub(lambda m: m.group(0) if store.has_evidence(m.group(1)) else "", text).strip()
+
+
+def faq_answer_node(state: AdvisorRAGState) -> dict:
+    """FAQ와 같은 질문: 주체가 같으면 원문 그대로, 다르면 로컬 LLM 추정, 없으면 되묻는다."""
+    question = state["question"]
+    faq = state["faq"]
+    start = time.time()
+    store = get_store()
+    faq_doc = store.evidence_doc(faq["evd_code"])
+    docs = [faq_doc]
+    quote = f"**FAQ 원문** — {faq_doc['source']}\n\n> **Q. {faq['faq_question']}**\n>\n{format_faq_answer(faq['faq_answer'])}"
+    update: dict[str, Any] = {}
+
+    if faq["mode"] == "same":
+        judgment, confidence = "INFO", 0.9
+        q_path = [f"FAQ에 같은 질문이 있음 → {faq['evd_code']} 원문으로 답변 (LLM이 고쳐 쓰지 않음)"]
+        answer = quote
+    elif faq["mode"] == "unknown":
+        judgment, confidence = "GREY", 0.3
+        q_path = [f"FAQ에 같은 질문이 있음({faq['evd_code']}) → 사업자 유형에 따라 답이 다름 → 유형 확인 필요"]
+        update["clarify_options"] = [f"기간통신사업자의 경우, {faq['core']}", f"일반 기업의 경우, {faq['core']}"]
+        answer = (
+            "**사업자 유형을 확인해 주세요.** 이 질문은 기간통신사업자인지 일반 기업인지에 따라 답이 달라질 수 있습니다. "
+            f"아래 FAQ는 **기간통신사업자** 기준의 질문입니다.\n\n{quote}"
+        )
+    else:
+        judgment, confidence = "INFO", 0.5
+        subject = faq["subject"]
+        found = store.search_chunks([f"{subject} {faq['core']}", faq["core"]], preset="official_only", top_k=RERANK_TOP_N)
+        docs = _dedupe_docs([faq_doc, *found])
+        q_path = [
+            f"FAQ에 같은 질문이 있지만({faq['evd_code']}) 기간통신사업자 기준 → '{subject}'에 그대로 적용할 수 없음",
+            "공식 근거를 바탕으로 로컬 LLM이 추정 → 사람 확인 필요, 필요하면 승인 후 외부 검색(S-08)",
+        ]
+        # 검색어는 공개된 FAQ 문구로만 만들어 사용자가 적은 회사 이름이 나가지 않게 한다
+        update["needs_web_search"] = True
+        update["web_search_draft"] = f"정보보호 공시 일반 기업 {faq['core']}"
+        estimate = _estimate_for_subject(question, subject, docs)
+        if not estimate:
+            judgment, confidence = "GREY", 0.3
+            estimate = "로컬 LLM을 사용할 수 없어 추정하지 못했습니다. 아래 FAQ 원문을 참고해 직접 확인해 주세요."
+        answer = (
+            f"> ⚠️ **로컬 LLM 추정 · 사람 확인 필요** — 같은 내용의 FAQ는 기간통신사업자 기준이라 "
+            f"'{subject}'에는 답이 다를 수 있습니다.\n\n{estimate}\n\n{quote}"
+        )
+
+    citations = _format_citations({"reranked_documents": docs})
+    elapsed = time.time() - start
+    logs = list(state.get("logs", [])) + [f"[faq_answer] {faq['evd_code']} mode={faq['mode']} ({elapsed:.2f}s)"]
+    metrics = dict(state.get("metrics", {}))
+    metrics["generation_time"] = elapsed
+    return {
+        **update,
+        "judgment": judgment,
+        "confidence": confidence,
+        "q_path": q_path,
+        "reranked_documents": docs,
+        "evidence_codes": [d["evd_code"] for d in docs if d.get("evd_code")],
+        "answer": f"{answer}\n\n**인용 근거**\n{citations}",
+        "logs": logs,
+        "metrics": metrics,
+    }
+
+
+def _estimate_for_subject(question: str, subject: str, docs: list[dict]) -> str:
+    """기간통신사업자용 FAQ를 다른 주체의 질문에 맞게 해석한다. LLM이 없으면 빈 문자열."""
+    llm = get_llm()
+    if llm is None:
+        return ""
+    context = "\n\n".join(f"[{d['source']}]\n{d['content']}" for d in docs)
+    try:
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        resp = llm.invoke(
+            [
+                SystemMessage(
+                    content=(
+                        "당신은 정보보호 공시 안내 Advisor입니다. 질문한 주체는 기간통신사업자가 아닙니다. 제공된 근거만 사용해 답하세요.\n"
+                        "1. 근거에서 '일반사업자'에 해당하는 내용과, 주체를 밝히지 않은 공통 내용을 찾아 답하세요. "
+                        "구축과 임차처럼 경우가 나뉘면 빠뜨리지 말고 경우별로 한 줄씩 쓰고, 제외되는 항목도 적으세요.\n"
+                        "2. '기간통신사업자'에게만 적용되는 비율·자료·예외는 이 주체에 적용하지 마세요.\n"
+                        "3. 이 주체에 대한 설명이 근거에 없는 부분은 '근거에서 확인되지 않음'이라고 쓰세요.\n"
+                        "4. 한국어로 5문장 이내로 쓰고, 근거코드는 적지 마세요. 근거 목록은 따로 표시됩니다."
+                    )
+                ),
+                HumanMessage(content=f"질문 주체: {subject}\n질문: {question}\n\n근거:\n{context}"),
+            ]
+        )
+        return drop_unknown_codes(clean_answer(resp.content))
+    except Exception:
+        return ""
 
 
 def tool_calc_node(state: AdvisorRAGState) -> dict:
@@ -805,7 +963,7 @@ def verify_evidence_node(state: AdvisorRAGState) -> dict:
         official = [d for d in docs if d.get("legal_status") == "current" and d.get("doc_type") in ("guideline", "faq")]
         judgment = "INFO" if official else "UNK"
         q_path = ["의도 분류: 제도 질문 → official_only(가이드라인·FAQ current) 공식 근거만 인용"]
-        candidates = []
+        candidates, items, vetoed, rejected = [], [], [], []
     elif not candidates:
         crit_docs = [d for d in docs if d.get("doc_type") == "judgment_rule"][:3]
         if intent == "criteria_info" and docs:
@@ -1014,6 +1172,27 @@ def generate_answer_node(state: AdvisorRAGState) -> dict:
     table = _candidate_table(state)
     start = time.time()
 
+    if state.get("intent") == "system_info":
+        system_prompt = (
+            "당신은 정보보호 공시 안내 Advisor입니다. 제공된 가이드라인·FAQ 근거만 사용해 질문에 한국어로 간결히 답하세요. "
+            "IT/IS 판정은 하지 말고, 문서에 없는 내용은 추측하지 마세요. 근거에 있는 조건과 예외는 빠뜨리지 말고, "
+            "문장 끝에 EVD 코드를 적으세요."
+        )
+        user_prompt = f"질문: {question}\n\n참고 근거:\n{context}"
+    else:
+        system_prompt = (
+            "당신은 정보보호 공시 판별 Advisor입니다. 아래 '기준표 판정'을 바꾸지 말고, 제공된 근거만 사용해 "
+            "한국어로 간결히 설명하세요. 문서에 없는 내용은 추측하지 말고, '자체 기준'과 '공식 근거(EVD 코드)'를 "
+            "구분해 표기하세요."
+        )
+        if subject_of(question) == "general":
+            system_prompt += " 질문한 주체는 기간통신사업자가 아니므로 기간통신사업자에게만 적용되는 비율·예외(예: 전용회선 50%)는 적용하지 마세요."
+        user_prompt = (
+            f"질문: {question}\n기준표 판정: {judgment} — {_JUDGMENT_MEANING.get(judgment, '')}\n"
+            + "\n".join(table)
+            + f"\n{state.get('counterexample', '')}\n\n참고 근거:\n{context}"
+        )
+
     llm_answer = ""
     llm = get_llm()
     if llm is not None and (context or table):
@@ -1022,19 +1201,11 @@ def generate_answer_node(state: AdvisorRAGState) -> dict:
 
             resp = llm.invoke(
                 [
-                    SystemMessage(
-                        content=(
-                            "당신은 정보보호 공시 판별 Advisor입니다. 아래 '기준표 판정'을 바꾸지 말고, 제공된 근거만 사용해 "
-                            "한국어로 간결히 설명하세요. 문서에 없는 내용은 추측하지 말고, '자체 기준'과 '공식 근거(EVD 코드)'를 "
-                            "구분해 표기하세요."
-                        )
-                    ),
-                    HumanMessage(
-                        content=f"질문: {question}\n기준표 판정: {judgment}\n" + "\n".join(table) + f"\n\n참고 근거:\n{context}"
-                    ),
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(content=user_prompt),
                 ]
             )
-            llm_answer = clean_answer(resp.content)
+            llm_answer = drop_unknown_codes(clean_answer(resp.content))
         except Exception:
             llm_answer = ""
 
@@ -1170,6 +1341,7 @@ def build_graph():
         "analyze_query": analyze_query_node,
         "term_lookup": term_lookup_node,
         "clarify": clarify_node,
+        "faq_answer": faq_answer_node,
         "tool_calc": tool_calc_node,
         "basic_query": basic_query_node,
         "multi_query": multi_query_node,
@@ -1186,6 +1358,7 @@ def build_graph():
 
     cond_analyze_map = {
         "clarify": "clarify",
+        "faq_answer": "faq_answer",
         "tool_calc": "tool_calc",
         "term_lookup": "term_lookup",
         "basic_query": "basic_query",
@@ -1210,6 +1383,7 @@ def build_graph():
         graph.add_conditional_edges("verify_evidence", route_after_verify, cond_verify_map)
 
         graph.add_edge("clarify", "show_result")
+        graph.add_edge("faq_answer", "show_result")
         graph.add_edge("tool_calc", "show_result")
         graph.add_edge("basic_query", "retrieval")
         graph.add_edge("hyde", "retrieval")
@@ -1224,6 +1398,7 @@ def build_graph():
     except ImportError:
         static_edges = {
             "clarify": "show_result",
+            "faq_answer": "show_result",
             "tool_calc": "show_result",
             "basic_query": "retrieval",
             "hyde": "retrieval",

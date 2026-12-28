@@ -6,7 +6,7 @@ import unittest
 
 import advisor_test_env  # noqa: F401  (환경 고정이 먼저)
 from advisor_common import final_payload
-from graph_rag import build_graph, new_state
+from graph_rag import build_graph, classify_input_and_intent, new_state
 
 
 class TestAdvisorGraph(unittest.TestCase):
@@ -90,6 +90,42 @@ class TestAdvisorGraph(unittest.TestCase):
         for doc in res["reranked_documents"]:
             self.assertNotEqual(doc.get("doc_type"), "judgment_rule")
             self.assertEqual(doc.get("legal_status"), "current")
+
+    def test_guideline_inquiry_is_not_judged(self) -> None:
+        # 자료·방법·절차·인력을 묻는 문의는 IT/IS 판정 없이 공식 근거만 검색한다 (화면 기본 프리셋 with_criteria 포함)
+        cases = [
+            ("기간통신사업자가 투자액을 산정할 때 필요한 자료는 무엇인가요?", "EVD-FAQ-2025-Q003"),
+            ("감리법인 사전점검을 꼭 받아야 하나요, 필수인가요?", "EVD-FAQ-2025-Q002"),
+            ("외주 인력 인건비 산정 방법을 알려 주세요", "EVD-FAQ-2025-Q080"),
+        ]
+        for question, evd in cases:
+            with self.subTest(question=question):
+                res = self.graph.invoke(new_state(question, "with_criteria"))
+                self.assertEqual(res["intent"], "system_info")
+                self.assertEqual(res["search_strategy"], "basic")
+                self.assertEqual(res["filter_preset"], "official_only")
+                self.assertEqual(res["judgment"], "INFO")
+                self.assertEqual(res["candidates"], [])
+                self.assertIn(evd, res["evidence_codes"])
+
+    def test_question_type_follows_wanted_answer(self) -> None:
+        cases = [
+            ("사전점검은 필수인가요?", "system_info"),
+            ("인력투입 공수를 월 단위 소수점 한 자리까지 계산하는 이유는 무엇입니까?", "system_info"),
+            ("내부인건비는 손익계산서상 인건비로만 산정해야 하나요?", "system_info"),
+            ("총 임직원 수를 산정할 때 일용직 근로자는 포함되나요?", "system_info"),
+            ("허위공시 과태료는 얼마인가요?", "system_info"),
+            ("기간통신사업자의 경우, 전용회선 구축 관련 자산은 정보기술 부문 투자액에 포함되나요?", "item_classify"),
+            ("보안관제 서비스 이용료는 정보보호 투자인가요?", "item_classify"),
+            ("IT 직원 주재 수당은 정보기술 인건비로 볼 수 있나요?", "item_classify"),
+            ("유지보수 비용은 어떻게 분류하나요?", "item_classify"),
+            ("일반 기업이 전용회선을 임차하면 정보기술 투자로 얼마나 인정되나요?", "item_classify"),
+            ("방화벽과 백신의 차이는 무엇인가요?", "criteria_info"),
+            ("계약 기간 1년인 방화벽 금액 합계는 얼마인가요?", "calc_tool"),
+        ]
+        for question, intent in cases:
+            with self.subTest(question=question):
+                self.assertEqual(classify_input_and_intent(question)["intent"], intent)
 
     def test_tool_calling_calc_runs_deterministically(self) -> None:
         res = self.graph.invoke(new_state("가상 전표 보안 항목 금액 합계 계산해줘"))

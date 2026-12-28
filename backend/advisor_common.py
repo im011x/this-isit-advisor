@@ -153,6 +153,7 @@ NODE_LABELS = {
     "analyze_query": "1단계 Edge: 입력 유형·의도·전략 분석",
     "term_lookup": "Layer 1 용어 사전 정확·형태소 조회",
     "clarify": "되묻기 HITL 선택지 생성",
+    "faq_answer": "FAQ 같은 질문 · 주체 확인",
     "tool_calc": "Tool Calling: 가상 전표·집계 계산",
     "basic_query": "검색 전략: 원본 질문",
     "multi_query": "Multi-Query 용어 확장",

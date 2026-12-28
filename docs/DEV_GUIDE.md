@@ -93,4 +93,5 @@ flowchart LR
 - [build_db/term_matcher.py](../build_db/term_matcher.py)의 `DIFFERENT_WORDS` 예외 목록은 kiwipiepy가 없을 때만 씁니다.
 - 질문이 기준표의 제외(EX) 계정과목명과 정확히 같으면(회의비·급여 등) 계정 기준으로 `NOT`을 냅니다([backend/account_match.py](../backend/account_match.py)). 지급수수료처럼 IT 기준에 걸린 계정은 계정만으로 판정하지 않습니다.
 - 사전에 없는 품목은 가장 비슷한 사전 용어 3개의 판정이 모두 같고 유사도가 1위 0.65·3위 0.60 이상일 때만 **유사 용어 기반 추정**(신뢰도 상한 60%)으로 판정합니다([backend/semantic_match.py](../backend/semantic_match.py)). 그 외에는 GREY/UNK입니다. `ADVISOR_SEMANTIC_JUDGE=false`로 끌 수 있고, mock 임베딩에서는 자동으로 꺼집니다. 임베딩 전에 `서비스`·`장비`·`구입` 같은 불용어를 뺍니다. 수식어(보안·전산 등)의 비중을 낮추면 사전 용어 검증 정확도가 95%→87%로 떨어져 적용하지 않았습니다.
+- FAQ 사례집과 같은 질문은 FAQ 원문으로 답합니다([backend/faq_match.py](../backend/faq_match.py)). 기간통신사업자용 FAQ(Q3·Q5)를 다른 주체가 물으면 공식 근거로 **로컬 LLM이 추정**(신뢰도 50%, 사람 확인 필요)하고 S-08 외부 검색 승인 게이트를 띄우며, 주체가 없으면 되묻습니다. 표현이 많이 다르면 같은 질문으로 보지 않고 일반 경로로 갑니다.
 - 판별 과정 그림: [backend/graph_diagram.py](../backend/graph_diagram.py)가 LangGraph `draw_mermaid()`에 지나간 경로를 표시해 `/chat/stream` 응답의 `trace.diagrams`에 넣고, 화면은 `st.mermaid_chart`로 그립니다. 외부로 전송하는 `draw_mermaid_png()`(mermaid.ink)는 쓰지 않습니다. `/chat`·`/classify` 응답에는 그림이 없습니다.
