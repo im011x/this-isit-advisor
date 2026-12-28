@@ -18,6 +18,13 @@ LOCATION_SUFFIXES = ("실", "룸")
 # 2글자 한글 용어 뒤에 올 수 있는 글자(조사·비용 접미). 그 외 한글이 붙으면 다른 단어로 본다(예: 리스→리스크 제외)
 SHORT_TERM_FOLLOW = set("비료대용은는이가을를의에도와과로만등및류품값금")
 
+# 사전 용어로 시작하지만 뜻이 다른 단어. 이 단어 안에서는 해당 용어를 찾지 않는다 (예: 마이크 ≠ 마이크로소프트)
+DIFFERENT_WORDS = {
+    "마이크": re.compile(r"마이크로"),
+    "모니터": re.compile(r"모니터링"),
+    "보안경": re.compile(r"보안\s*경비(?!용(?!역))"),
+}
+
 
 def _short_korean_hit(norm: str, q_low: str) -> bool:
     for m in re.finditer(re.escape(norm), q_low):
@@ -66,8 +73,10 @@ def match_terms(terms: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
         elif len(norm) <= 2:
             if not _short_korean_hit(norm, q_low):
                 continue
-        elif not _korean_hit(norm, q_ns):
-            continue
+        else:
+            other_word = DIFFERENT_WORDS.get(norm)
+            if not _korean_hit(norm, normalize_term(other_word.sub(" | ", q_low)) if other_word else q_ns):
+                continue
         hits.append(dict(term))
 
     norms = {h["term_norm"] for h in hits}

@@ -25,6 +25,14 @@ class TestAdvisorGraph(unittest.TestCase):
         self.assertIn("IS-02-007", p["answer"])
         self.assertTrue(any("EX-009" in r for r in p["trace"]["rejected_alternatives"]))
 
+    def test_single_word_with_one_criterion_follows_criteria_table(self) -> None:
+        for word, judgment in (("PC", "IT"), ("PMS", "IS")):
+            with self.subTest(word=word):
+                p = self.run_q(word)
+                self.assertEqual(p["input_type"], "single_word")
+                self.assertEqual(p["judgment"], judgment)
+                self.assertIn("일반적인 용도", p["answer"])
+
     def test_ambiguous_question_routes_to_clarify_hitl(self) -> None:
         p = self.run_q("에어컨 비용은요?")
         self.assertEqual(p["input_type"], "ambiguous")

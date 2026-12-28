@@ -21,6 +21,8 @@ from advisor_common import (
 )
 from rag_store import get_store, judgment_label
 from build_db.presets import matches_preset
+from account_match import find_account_match, is_account_name
+from semantic_match import SEMANTIC_CONFIDENCE, find_semantic_match
 
 RERANK_MODEL_NAME = os.environ.get("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 USE_RERANKER = os.environ.get("USE_RERANKER", "false").lower() in ("1", "true", "yes", "on")
@@ -60,6 +62,8 @@ class AdvisorRAGState(TypedDict, total=False):
     search_strategy: str          # basic | multi_query | hyde | hybrid | none
     filter_preset: str            # official_only | with_criteria | with_reference
     matched_terms: list[dict]
+    account: dict                 # 제외 계정과목 판정 (없으면 빈 dict)
+    semantic: dict                # 사전 미등록 품목의 유사 용어 판정 (없으면 빈 dict)
     candidates: list[dict]        # 기준표 후보 (criterion_id·IT/IS 판정·확인조건·근거코드)
     items: list[dict]             # 항목(용어)별 판정
     reference_codes: list[str]    # 참고 근거(실무교육) — 확정 근거 아님
@@ -96,6 +100,8 @@ def new_state(question: str, filter_preset: str | None = None) -> AdvisorRAGStat
         "search_strategy": "",
         "filter_preset": filter_preset or "",
         "matched_terms": [],
+        "account": {},
+        "semantic": {},
         "candidates": [],
         "items": [],
         "reference_codes": [],
@@ -249,6 +255,25 @@ def analyze_query_node(state: AdvisorRAGState) -> dict:
     if "참고" in question or "실무교육" in question:
         preset = "with_reference"
 
+    # 사전으로 특정되지 않으면 제외 계정과목을 먼저 보고, 그다음 벡터가 비슷한 사전 용어로 판정을 시도한다
+    account: dict = {}
+    semantic: dict = {}
+    if info["intent"] == "item_classify":
+        store = get_store()
+        resolved = store.resolve_candidates(store.lookup_terms(question))
+        if not resolved["candidates"]:
+            vetoed = {v["criterion_id"] for v in resolved["vetoed"]}
+            account = find_account_match(store, question, vetoed) or {}
+            if not account and not is_account_name(store, question):
+                semantic = find_semantic_match(store, question, vetoed) or {}
+        if (account or semantic) and info["route"] == "clarify":
+            info = {
+                **info,
+                "input_type": "compound_noun" if " " in question.strip() else "single_word",
+                "route": "term_lookup",
+                "strategy": "basic",
+            }
+
     elapsed = time.time() - start
     logs = list(state.get("logs", [])) + [
         f"[analyze_query] type={info['input_type']}, intent={info['intent']}, "
@@ -263,6 +288,8 @@ def analyze_query_node(state: AdvisorRAGState) -> dict:
         "route": info["route"],
         "search_strategy": info["strategy"],
         "filter_preset": preset,
+        "account": account,
+        "semantic": semantic,
         "logs": logs,
         "metrics": metrics,
     }
@@ -711,6 +738,25 @@ def _confidence(candidates: list[dict], judgment: str, n_codes: int) -> float:
     return round(base, 2)
 
 
+def _criterion_candidate(store: Any, criterion_id: str, name: str, matched_by: str) -> tuple[list[dict], list[dict]]:
+    """사전 밖에서 찾은 기준(제외 계정·유사 용어)을 후보·항목 형식으로 바꾼다. 판정값은 기준표에서 그대로 가져온다."""
+    crit = store.get_criterion(criterion_id)
+    if not crit:
+        return [], []
+    cand = {k: crit.get(k) for k in ("criterion_id", "criterion_name", "chunk_id", "it_judgment", "is_judgment",
+                                     "condition", "default_it", "default_is", "note")}
+    cand.update(
+        label=judgment_label(crit.get("it_judgment"), crit.get("is_judgment")),
+        evd_codes=list(crit.get("evd_codes") or []),
+        reference_evd_codes=list(crit.get("reference_evd_codes") or []),
+        terms=[matched_by],
+        grades=[],
+    )
+    item = {"term": name, "terms": [name], "criteria": [cand["criterion_id"]],
+            "label": cand["label"], "ambiguous": False}
+    return [cand], [item]
+
+
 # ---------------------------------------------------------------- 2단계 조건부 Edge: 근거 검증 · 충돌 탐지
 def verify_evidence_node(state: AdvisorRAGState) -> dict:
     """기준표(it_judgment·is_judgment·condition) + 등록 근거코드만으로 판정하고 충돌·보류를 가린다."""
@@ -726,6 +772,20 @@ def verify_evidence_node(state: AdvisorRAGState) -> dict:
     candidates = resolved["candidates"]
     items = resolved["items"]
     vetoed = resolved["vetoed"]
+    semantic = state.get("semantic") or {}
+    account = state.get("account") or {}
+    if candidates:
+        account, semantic = {}, {}
+    elif account:
+        name = account["account"]
+        candidates, items = _criterion_candidate(store, account["criterion_id"], name, f"계정과목 {name}")
+    elif semantic:
+        similar = ", ".join(n["term"] for n in semantic["neighbors"])
+        candidates, items = _criterion_candidate(
+            store, semantic["criterion_id"], semantic["item"], f"{semantic['item']} ≈ {similar}"
+        )
+    # 단일 단어라도 기준이 하나로 특정되면 기준표 판정을 따른다. 여러 기준에 걸릴 때만 보류한다
+    hold_single = input_type == "single_word" and len(candidates) != 1
     docs = list(state.get("reranked_documents") or [])
 
     needs_web = bool(re.search(r"(최신|2027|개정안|행정예고|올해\s*일정)", question))
@@ -766,7 +826,7 @@ def verify_evidence_node(state: AdvisorRAGState) -> dict:
         docs = _dedupe_docs(_evidence_docs(store, candidates, preset) + docs)
         by_id = {c["criterion_id"]: c for c in candidates}
         labels = [item["label"] for item in items]
-        if input_type == "single_word":
+        if hold_single:
             judgment = "GREY"
         elif len(set(labels)) == 1:
             judgment = labels[0]
@@ -775,8 +835,15 @@ def verify_evidence_node(state: AdvisorRAGState) -> dict:
         else:
             judgment = "SPLIT"
 
-        if input_type == "single_word":
+        if hold_single:
             q_path.append("입력 유형: 단일 단어 → 하나로 확정하지 않고 기준별 조건표 제시")
+        elif input_type == "single_word":
+            q_path.append("입력 유형: 단일 단어 → 기준이 하나로 특정되어 일반적인 용도를 전제로 판정")
+        if account:
+            q_path.append(f"용어 사전에는 없지만 기준표의 제외 계정과목 '{account['account']}'과 일치 → 계정 기준으로 판정")
+        if semantic:
+            near = ", ".join(f"{n['term']}({n['score']:.2f})" for n in semantic["neighbors"])
+            q_path.append(f"사전 미등록 품목 '{semantic['item']}' → 유사 용어 {near}의 판정이 모두 {semantic['label']} → 유사 판정(추정)")
         for cand in candidates:
             q_path.extend(
                 [
@@ -789,7 +856,7 @@ def verify_evidence_node(state: AdvisorRAGState) -> dict:
             )
             if cand["label"] == "GREY":
                 clarify_options.extend(_condition_options(cand))
-            elif input_type == "single_word":
+            elif hold_single:
                 clarify_options.append(
                     f"[{cand['criterion_id']}] {cand['criterion_name']} 용도로 쓰는 경우 → {cand['label']}"
                 )
@@ -829,6 +896,9 @@ def verify_evidence_node(state: AdvisorRAGState) -> dict:
     confidence = _confidence(candidates, judgment, len(evidence_codes)) if candidates else (
         0.8 if judgment == "INFO" and evidence_codes else (0.35 if judgment == "GREY" else 0.2)
     )
+
+    if semantic:
+        confidence = min(confidence, SEMANTIC_CONFIDENCE)
 
     elapsed = time.time() - start
     logs = list(state.get("logs", [])) + [
@@ -914,6 +984,27 @@ def _candidate_table(state: AdvisorRAGState) -> list[str]:
     return lines
 
 
+def _assumption_notice(state: AdvisorRAGState) -> str:
+    """유사 판정·단일 단어 판정이 어떤 전제로 나왔는지 답변 맨 위에 알린다."""
+    candidates = state.get("candidates") or []
+    semantic = state.get("semantic") or {}
+    if semantic and candidates:
+        near = ", ".join(f"{n['term']}({n['score']:.2f})" for n in semantic["neighbors"])
+        return (
+            f"> ⚠️ **유사 용어 기반 추정 · 사람 확인 필요** — '{semantic['item']}'은(는) 용어 사전에 없어 "
+            f"비슷한 용어의 판정을 적용했습니다: {near}\n\n"
+        )
+    account = state.get("account") or {}
+    if account and candidates:
+        return (
+            f"> **계정과목 기준 판정** — '{account['account']}'은(는) 기준표의 제외 계정과목입니다. "
+            "실제로 산 품목이 따로 있으면 품목명으로 다시 질문해 주세요.\n\n"
+        )
+    if state.get("input_type") == "single_word" and len(candidates) == 1 and candidates[0].get("label") != "GREY":
+        return "> 단어만 입력되어 **일반적인 용도**를 전제로 판정했습니다. 용도가 다르면 장소·목적을 함께 적어 주세요.\n\n"
+    return ""
+
+
 def generate_answer_node(state: AdvisorRAGState) -> dict:
     """검증된 근거코드만을 인용해 최종 답변을 생성한다."""
     question = state["question"]
@@ -947,7 +1038,7 @@ def generate_answer_node(state: AdvisorRAGState) -> dict:
         except Exception:
             llm_answer = ""
 
-    header = f"**판별 결과: `{judgment}`** (신뢰도 {state.get('confidence', 0.0):.0%})\n"
+    header = f"**판별 결과: `{judgment}`** (신뢰도 {state.get('confidence', 0.0):.0%})\n\n" + _assumption_notice(state)
     if llm_answer:
         answer = header + "\n" + "\n".join(table) + f"\n{llm_answer}\n\n**인용 근거**\n{citations}"
     else:
@@ -976,6 +1067,9 @@ def grey_hold_node(state: AdvisorRAGState) -> dict:
     start = time.time()
 
     lines = [f"**판별 상태: `{judgment}` (사람 확인 · 조건 보완 필요)**\n"]
+    notice = _assumption_notice(state)
+    if notice:
+        lines.append(notice)
     table = _candidate_table(state)
     if table:
         lines.extend(table)

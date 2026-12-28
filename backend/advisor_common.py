@@ -201,6 +201,8 @@ def final_payload(state: dict[str, Any], seconds: float) -> dict[str, Any]:
                 for c in (state.get("candidates") or [])
             ],
             "items": state.get("items") or [],
+            "account": state.get("account") or {},
+            "semantic": state.get("semantic") or {},
             "reference_codes": state.get("reference_codes") or [],
             "needs_web_search": bool(state.get("needs_web_search", False)),
             "web_search_draft": state.get("web_search_draft", ""),
