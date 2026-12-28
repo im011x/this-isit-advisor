@@ -60,6 +60,19 @@ class TestDifferentWords(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn(term, self.terms(text))
 
+    def test_word_boundary_comes_from_morphemes(self) -> None:
+        # 예외 목록에 없는 단어도 형태소 경계로 걸러진다
+        self.assertNotIn("개발 교육", self.terms("인재개발 교육"))
+        for text, term in (("서버룸 공사비", "서버룸 공사"), ("카카오티비용", "카카오티"), ("보안경비용", "보안경")):
+            with self.subTest(text=text):
+                self.assertIn(term, self.terms(text))
+        self.assertNotIn("보안경", self.terms("보안경비"))
+
+    def test_fallback_without_morpheme_analyzer(self) -> None:
+        with mock.patch("build_db.term_matcher.morphemes", return_value=None):
+            self.assertNotIn("마이크", self.terms("마이크로소프트 365"))
+            self.assertIn("모니터", self.terms("모니터 구입비"))
+
 
 if __name__ == "__main__":
     unittest.main()

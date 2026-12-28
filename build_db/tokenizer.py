@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Callable
+from functools import lru_cache
+from typing import Callable, NamedTuple
 
 _WORD_RE = re.compile(r"[가-힣]+|[a-z0-9]+(?:[-.][a-z0-9]+)*")
 _PARTICLES = (
@@ -41,13 +42,34 @@ def regex_tokens(text: str) -> list[str]:
     return tokens
 
 
+class Morpheme(NamedTuple):
+    form: str
+    tag: str
+    start: int
+    end: int
+
+
+@lru_cache(maxsize=1)
+def _kiwi():
+    from kiwipiepy import Kiwi
+
+    return Kiwi()
+
+
+@lru_cache(maxsize=4096)
+def morphemes(text: str) -> tuple[Morpheme, ...] | None:
+    """형태소와 원문 위치. kiwipiepy가 없으면 None (용어 매칭·의미 검색이 정규식 규칙으로 대체)."""
+    try:
+        return tuple(Morpheme(t.form, t.tag, t.start, t.start + t.len) for t in _kiwi().tokenize(text))
+    except ImportError:
+        return None
+
+
 class _KiwiTokenizer:
     name = "kiwi"
 
     def __init__(self) -> None:
-        from kiwipiepy import Kiwi
-
-        self._kiwi = Kiwi()
+        self._kiwi = _kiwi()
 
     def __call__(self, text: str) -> list[str]:
         tokens: list[str] = []

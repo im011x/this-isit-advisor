@@ -115,7 +115,7 @@ class TestSseLoggingAndBoundary(unittest.TestCase):
         self.assertEqual(hashlib.sha256(terms_file.read_bytes()).hexdigest(), rel["terms_sha256"])
 
         self.assertEqual(len(chunks_file.read_text(encoding="utf-8").splitlines()), 74)
-        self.assertEqual(len(terms_file.read_text(encoding="utf-8").splitlines()), 540)
+        self.assertEqual(len(terms_file.read_text(encoding="utf-8").splitlines()), 853)
         self.assertEqual(len((pack_dir / "rag_chunks.jsonl").read_text(encoding="utf-8").splitlines()), 304)
         self.assertEqual(len(json.loads((pack_dir / "evidence_catalog.json").read_text(encoding="utf-8"))), 299)
         self.assertEqual(len(json.loads((pack_dir / "figure_review_queue.json").read_text(encoding="utf-8"))), 78)

@@ -29,7 +29,7 @@ apps/advisor/
 ├── frontend/            # Streamlit 멀티페이지 UI (S-01~S-09, 일반 사용자 모바일 퍼스트 + 관리자/LLMOps 4화면)
 ├── eval/                # RAGAS 정답셋(5개+ 확장) 평가 스크립트 및 ragas_results.csv
 ├── data/
-│   ├── pack/KISA_2025.2/ # 표준 데이터 팩 (읽기 전용: 기준 74 · 용어 540 · 원문 304 · 근거 299 · 그림 큐 78)
+│   ├── pack/KISA_2025.2/ # 표준 데이터 팩 (읽기 전용: 기준 74 · 용어 853 · 원문 304 · 근거 299 · 그림 큐 78)
 │   └── raw/             # 공개 KISA 원문 PDF
 └── tests/               # 단위·스모크 테스트 (CI 연동)
 ```

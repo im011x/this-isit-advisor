@@ -18,6 +18,7 @@ import numpy as np
 from advisor_common import log_line
 from build_db.embedder import MOCK_BACKEND
 from build_db.term_matcher import judgment_label
+from build_db.tokenizer import morphemes
 
 SEMANTIC_ENABLED = os.environ.get("ADVISOR_SEMANTIC_JUDGE", "true").lower() in ("1", "true", "yes", "on")
 SEMANTIC_TOP1_MIN = float(os.environ.get("ADVISOR_SEMANTIC_TOP1_MIN", "0.65"))
@@ -69,6 +70,21 @@ def extract_item(question: str) -> str:
     return text
 
 
+# 품목을 구별하지 못하는 말. 임베딩에서 빼야 '○○ 서비스'끼리 비슷해지는 일을 막는다.
+# 수식어(보안·정보보호·전산 등)는 IT/IS를 가르는 단서라 빼거나 비중을 낮추지 않는다 (실험: 정확도 95% → 87%)
+_STOPWORDS = {"서비스", "장비", "장치", "제품", "구입", "구매", "비용", "이용", "사용", "관련", "일반", "전용", "기타",
+              "세트", "용", "비", "료"}
+
+
+def content_text(text: str) -> str:
+    """형태소 분석으로 불용어를 뺀 표현. 남는 말이 없거나 분석기가 없으면 원문을 그대로 쓴다."""
+    kept = list(text)
+    for token in morphemes(text) or ():
+        if token.form in _STOPWORDS:
+            kept[token.start:token.end] = " " * (token.end - token.start)
+    return re.sub(r"\s+", " ", "".join(kept)).strip() or text
+
+
 class SemanticTermMatcher:
     """사전 포함 용어의 임베딩을 메모리에 한 번만 만들어 재사용한다."""
 
@@ -105,7 +121,7 @@ class SemanticTermMatcher:
                     group = groups.setdefault(term["term_norm"], {"term": term["term"], "labels": {}})
                     group["labels"][term["criterion_id"]] = judgment_label(crit.get("it_judgment"), crit.get("is_judgment"))
                 self._groups = list(groups.values())
-                self._matrix = self._embed([g["term"] for g in self._groups])
+                self._matrix = self._embed([content_text(g["term"]) for g in self._groups])
                 log_line(f"[semantic] 사전 용어 {len(self._groups)}개 임베딩 완료")
             return self._matrix
 
@@ -141,7 +157,7 @@ class SemanticTermMatcher:
             return None
         vetoed = vetoed or set()
         matrix = self._load()
-        vec = self._embed([item])[0]
+        vec = self._embed([content_text(item)])[0]
         scores = matrix @ vec
         neighbors: list[dict[str, Any]] = []
         for i in np.argsort(-scores):

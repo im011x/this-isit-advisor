@@ -35,6 +35,7 @@ from advisor_common import (
     node_message,
 )
 from auth_stats_db import get_db, verify_access_token
+from graph_diagram import add_diagrams
 from graph_rag import RERANK_MODEL_NAME, build_graph, new_state
 from rag_store import get_store
 from ragas_single import evaluate_single_ragas
@@ -142,6 +143,7 @@ def event_stream(request: ChatRequest):
     started = time.perf_counter()
     last_node_time = started
     state = new_state(question, filter_preset=request.filter_preset)
+    visited: list[str] = []  # 판별 과정 그림에 표시할 실행 노드 순서
 
     yield sse_event("start", {"question": question, "bundle_version": state.get("bundle_version")})
 
@@ -151,6 +153,7 @@ def event_stream(request: ChatRequest):
                 state = chunk
             elif mode == "updates":
                 for node, update in chunk.items():
+                    visited.append(node)
                     if isinstance(update, dict):
                         state.update(update)
                     now_ts = time.perf_counter()
@@ -167,7 +170,7 @@ def event_stream(request: ChatRequest):
                     last_node_time = now_ts
 
         elapsed = time.perf_counter() - started
-        payload = final_payload(state, elapsed)
+        payload = add_diagrams(final_payload(state, elapsed), rag_graph, visited)
         _record_question_log(request, payload)
         log_line(f"[응답] {elapsed:.2f}초 · 판정 {payload['judgment']} · 전략 {payload['strategy']}")
         yield sse_event("done", payload)

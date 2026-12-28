@@ -29,7 +29,7 @@ class TestRagStoreAndAuth(unittest.TestCase):
         self.assertIn("AEO", evd["title"])
         self.assertIn("EX-017", evd["linked_criteria"])
         self.assertEqual(len(store.list_evidences()), 299)
-        crit = store.get_evidence("CRIT-KISA_2025.2-v1.0-IS-02-007")
+        crit = store.get_evidence(f"CRIT-KISA_2025.2-{env.CRITERIA_VERSION}-IS-02-007")
         self.assertEqual(crit["trust_level"], "self_criteria")
         self.assertIsNone(store.get_evidence("COM-00041"))  # 팩에 없는 코드는 조회되지 않음
 

@@ -30,7 +30,7 @@ class TestBuildDB(unittest.TestCase):
         pack = load_pack(env.PACK_DIR)
         counts = self.summary["counts"]
         self.assertEqual(counts["criteria"], 74)
-        self.assertEqual(counts["terms"], 540)
+        self.assertEqual(counts["terms"], 853)
         self.assertEqual(counts["evidence"], 299)
         self.assertEqual(counts["figure_queue"], 78)
         placeholders = sum(1 for c in pack.rag_chunks if c.get("chunk_kind") == "figure_placeholder")
@@ -46,7 +46,7 @@ class TestBuildDB(unittest.TestCase):
     def test_hash_mismatch_fails_fast(self) -> None:
         bad_pack = env.temp_dir("bad_pack") / "KISA_2025.2"
         shutil.copytree(env.PACK_DIR, bad_pack, dirs_exist_ok=True)
-        terms = bad_pack / "criteria" / "criteria_terms_v1.0.jsonl"
+        terms = bad_pack / "criteria" / f"criteria_terms_{env.CRITERIA_VERSION}.jsonl"
         terms.write_text(terms.read_text(encoding="utf-8") + "\n", encoding="utf-8")
         with self.assertRaises(PackIntegrityError):
             load_pack(bad_pack)
@@ -55,33 +55,35 @@ class TestBuildDB(unittest.TestCase):
         out = env.temp_dir("build_gc")
         build_index(env.PACK_DIR, out, log=QUIET)
 
-        v11 = env.temp_dir("pack_v11") / "KISA_2025.2"
-        shutil.copytree(env.PACK_DIR, v11, dirs_exist_ok=True)
-        rows = [json.loads(line) for line in (v11 / "criteria" / "criteria_chunks_v1.0.jsonl").read_text(encoding="utf-8").splitlines()]
+        pack_next = env.temp_dir("pack_next") / "KISA_2025.2"
+        shutil.copytree(env.PACK_DIR, pack_next, dirs_exist_ok=True)
+        current = env.CRITERIA_VERSION
+        chunks_now = pack_next / "criteria" / f"criteria_chunks_{current}.jsonl"
+        rows = [json.loads(line) for line in chunks_now.read_text(encoding="utf-8").splitlines()]
         for row in rows:
-            row["version"] = "v1.1"
-            row["chunk_id"] = row["chunk_id"].replace("-v1.0-", "-v1.1-")
-        chunks_v11 = v11 / "criteria" / "criteria_chunks_v1.1.jsonl"
-        chunks_v11.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+            row["version"] = "v9.9"
+            row["chunk_id"] = row["chunk_id"].replace(f"-{current}-", "-v9.9-")
+        chunks_next = pack_next / "criteria" / "criteria_chunks_v9.9.jsonl"
+        chunks_next.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
 
-        manifest = json.loads((v11 / "manifest.json").read_text(encoding="utf-8"))
-        rel = dict(manifest["criteria"]["releases"][0])
-        rel.update({"version": "v1.1", "chunks": "criteria/criteria_chunks_v1.1.jsonl", "chunks_sha256": sha256_file(chunks_v11)})
+        manifest = json.loads((pack_next / "manifest.json").read_text(encoding="utf-8"))
+        rel = dict(next(r for r in manifest["criteria"]["releases"] if r["version"] == current))
+        rel.update({"version": "v9.9", "chunks": "criteria/criteria_chunks_v9.9.jsonl", "chunks_sha256": sha256_file(chunks_next)})
         manifest["criteria"]["releases"].append(rel)
-        manifest["criteria"]["current_version"] = "v1.1"
-        (v11 / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        manifest["criteria"]["current_version"] = "v9.9"
+        (pack_next / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
 
-        build_index(v11, out, log=QUIET)
+        build_index(pack_next, out, log=QUIET)
         index = LocalIndex(out)
-        self.assertEqual(index.vectors.stale_criteria_count("v1.1"), 0)
+        self.assertEqual(index.vectors.stale_criteria_count("v9.9"), 0)
         ids = index.vectors.all_ids()
-        self.assertFalse([i for i in ids if "-v1.0-" in i])
-        self.assertEqual(len([i for i in ids if "-v1.1-" in i]), 74)
+        self.assertFalse([i for i in ids if f"-{current}-" in i])
+        self.assertEqual(len([i for i in ids if "-v9.9-" in i]), 74)
 
     def test_aeo_query_returns_ex017_and_faq_q76(self) -> None:
         hits = self.index.search(["AEO 비용은 IT·IS 투자에 포함되나요?"], "with_criteria", top_k=3)
         ids = [h["chunk_id"] for h in hits]
-        self.assertIn("CRIT-KISA_2025.2-v1.0-EX-017", ids)
+        self.assertIn(f"CRIT-KISA_2025.2-{env.CRITERIA_VERSION}-EX-017", ids)
         self.assertIn("EVD-FAQ-2025-Q076", ids)
 
     def test_term_matching_rules(self) -> None:
@@ -115,11 +117,11 @@ class TestBuildDB(unittest.TestCase):
         self.assertFalse(any(h["chunk_id"] == code for h in index.search(["분류예시표검증어"], "with_criteria")))
 
         result = index.upsert_figure(code, "정보기술부문 분류예시표검증어 표", "열: 구분 | 예시", ["분류예시표검증어"], "admin", "approved")
-        self.assertEqual(result["bundle_version"], "v1.0-h1")
+        self.assertEqual(result["bundle_version"], f"{env.CRITERIA_VERSION}-h1")
         self.assertTrue(result["vector_indexed"])
 
         reopened = LocalIndex(out)  # 재시작 가정
-        self.assertEqual(reopened.bundle_version, "v1.0-h1")
+        self.assertEqual(reopened.bundle_version, f"{env.CRITERIA_VERSION}-h1")
         self.assertEqual(reopened.figures[code]["hitl_status"], "approved")
         self.assertTrue(any(h["chunk_id"] == code for h in reopened.search(["분류예시표검증어"], "with_criteria")))
 

@@ -34,7 +34,7 @@ class TestAdvisorGraph(unittest.TestCase):
                 self.assertIn("일반적인 용도", p["answer"])
 
     def test_ambiguous_question_routes_to_clarify_hitl(self) -> None:
-        p = self.run_q("에어컨 비용은요?")
+        p = self.run_q("제빙기 비용은요?")
         self.assertEqual(p["input_type"], "ambiguous")
         self.assertEqual(p["route"], "clarify")
         self.assertEqual(p["judgment"], "GREY")
@@ -66,9 +66,15 @@ class TestAdvisorGraph(unittest.TestCase):
                 self.assertIsNotNone(store.get_evidence(code), code)
 
     def test_unknown_item_is_not_forced(self) -> None:
-        p = self.run_q("서버실 에어컨 설치비는 IT 투자액에 들어가나요?")
+        p = self.run_q("제빙기 설치비는 IT 투자액에 들어가나요?")
         self.assertIn(p["judgment"], ("GREY", "UNK"))
         self.assertEqual(p["trace"]["candidates"], [])
+
+    def test_v11_terms_fix_wrong_judgments(self) -> None:
+        # v1.0에서 '케이블'·'HDD'·'냉방기'로 잘못 잡히던 품목
+        for item, judgment in (("광케이블", "NOT"), ("HDD 폐기", "IS"), ("전산실 냉방기", "IT"), ("서버실 에어컨", "IT")):
+            with self.subTest(item=item):
+                self.assertEqual(self.run_q(item)["judgment"], judgment)
 
     def test_multi_criterion_term_raises_conflict(self) -> None:
         p = self.run_q("유지보수 비용은 어떻게 분류하나요?")

@@ -85,6 +85,15 @@ def _run_question(question: str, is_retry: bool = False, used_suggestion: bool =
     return result
 
 
+def _render_diagram(source: str, alt: str) -> None:
+    """Mermaid 그림. Streamlit에 내장된 기능으로 그리므로 외부 사이트로 내용이 나가지 않는다."""
+    if hasattr(st, "mermaid_chart"):
+        st.mermaid_chart(source, alt=alt)
+    else:
+        st.caption("그림을 보려면 Streamlit을 최신 버전으로 올려 주세요. 아래는 그림 원본입니다.")
+        st.code(source, language="mermaid")
+
+
 def _render_result_card(res: dict[str, Any], idx: int) -> None:
     """모바일 퍼스트 1열 결과 카드 + S-03 추적 expander + S-06 단건 RAGAS."""
     if "answer" not in res:
@@ -115,6 +124,17 @@ def _render_result_card(res: dict[str, Any], idx: int) -> None:
         if trace.get("conflicts"):
             st.warning("충돌 경고: " + " / ".join(trace["conflicts"]))
         st.caption(f"번들 버전: `{trace.get('bundle_version')}` · 모델: `{trace.get('model')}`")
+
+    diagrams = trace.get("diagrams") or {}
+    if diagrams.get("judgment") or diagrams.get("execution"):
+        if st.toggle("판별 과정 그림 보기", key=f"diagram_{idx}"):
+            if diagrams.get("judgment"):
+                st.markdown("**판정 과정**")
+                _render_diagram(diagrams["judgment"], f"판정 과정: {res.get('judgment')}")
+            if diagrams.get("execution"):
+                st.markdown("**실행 경로 (LangGraph)**")
+                st.caption("진한 색은 이번 질문이 지나간 단계, 회색은 건너뛴 단계입니다.")
+                _render_diagram(diagrams["execution"], "LangGraph 실행 경로")
 
     # S-08 인터넷 검색 승인 게이트
     if trace.get("needs_web_search"):

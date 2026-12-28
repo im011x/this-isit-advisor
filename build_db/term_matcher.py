@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from build_db.tokenizer import morphemes
+
 _ASCII_TERM = re.compile(r"^[a-z0-9.\-+/&_]+$")
 _HANGUL = re.compile(r"[가-힣]")
 # '서버실'·'서버룸'처럼 장소를 가리키는 수식어는 항목(품목)이 아니다
@@ -18,7 +20,9 @@ LOCATION_SUFFIXES = ("실", "룸")
 # 2글자 한글 용어 뒤에 올 수 있는 글자(조사·비용 접미). 그 외 한글이 붙으면 다른 단어로 본다(예: 리스→리스크 제외)
 SHORT_TERM_FOLLOW = set("비료대용은는이가을를의에도와과로만등및류품값금")
 
-# 사전 용어로 시작하지만 뜻이 다른 단어. 이 단어 안에서는 해당 용어를 찾지 않는다 (예: 마이크 ≠ 마이크로소프트)
+# 용어 바로 뒤에 붙어도 같은 품목인 비용 표현 (예: 카카오티비용). '보안경비용역'의 '비용'은 제외한다
+_COST_TAIL = re.compile(r"비용(?!역)")
+# 형태소 분석기가 없을 때만 쓰는 예외 목록: 사전 용어로 시작하지만 뜻이 다른 단어 (예: 마이크 ≠ 마이크로소프트)
 DIFFERENT_WORDS = {
     "마이크": re.compile(r"마이크로"),
     "모니터": re.compile(r"모니터링"),
@@ -42,6 +46,36 @@ def _korean_hit(norm: str, q_ns: str) -> bool:
     return any(q_ns[m.end():m.end() + 1] not in LOCATION_SUFFIXES for m in re.finditer(re.escape(norm), q_ns))
 
 
+def _on_morpheme_boundary(norm: str, q_low: str) -> bool | None:
+    """용어의 앞뒤가 형태소 경계와 맞는 곳이 있는지. '마이크로소프트'는 한 형태소라 '마이크'가 맞지 않는다."""
+    tokens = morphemes(q_low)
+    if tokens is None:
+        return None
+    starts, ends = {t.start for t in tokens}, {t.end for t in tokens}
+    index = [i for i, ch in enumerate(q_low) if not ch.isspace()]  # 공백 제거 문자열 → 원문 위치
+    q_ns = "".join(q_low[i] for i in index)
+    for m in re.finditer(re.escape(norm), q_ns):
+        if q_ns[m.end():m.end() + 1] in LOCATION_SUFFIXES or index[m.start()] not in starts:
+            continue
+        if index[m.end() - 1] + 1 in ends or _COST_TAIL.match(q_ns, m.end()):
+            return True
+        # '서버룸 공사'+'비'처럼 끝 단어(2글자 이상)에 비·료만 붙은 경우. '보안경'+'비'(보안+경비)는 끝 단어가 1글자라 제외된다
+        end = index[m.end() - 1] + 1
+        if any(t.start <= end - 2 and t.end == end + 1 and t.form[-1:] in ("비", "료") for t in tokens):
+            return True
+    return False
+
+
+def _long_korean_hit(norm: str, q_low: str, q_ns: str) -> bool:
+    if not _korean_hit(norm, q_ns):
+        return False
+    aligned = _on_morpheme_boundary(norm, q_low)
+    if aligned is not None:
+        return aligned
+    other_word = DIFFERENT_WORDS.get(norm)
+    return not other_word or _korean_hit(norm, normalize_term(other_word.sub(" | ", q_low)))
+
+
 def normalize_term(text: str) -> str:
     return re.sub(r"\s+", "", text.strip().lower())
 
@@ -59,7 +93,7 @@ def judgment_label(it_judgment: str | None, is_judgment: str | None) -> str:
 
 
 def match_terms(terms: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
-    """질문에서 사전 용어를 찾는다 (영문 약어는 단어 경계, 2글자 한글은 어절 시작, 최장일치 우선)."""
+    """질문에서 사전 용어를 찾는다 (영문 약어는 단어 경계, 2글자 한글은 어절 시작, 3글자 이상은 형태소 경계, 최장일치 우선)."""
     q_low = text.lower()
     q_ns = normalize_term(text)
     hits: list[dict[str, Any]] = []
@@ -73,10 +107,8 @@ def match_terms(terms: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
         elif len(norm) <= 2:
             if not _short_korean_hit(norm, q_low):
                 continue
-        else:
-            other_word = DIFFERENT_WORDS.get(norm)
-            if not _korean_hit(norm, normalize_term(other_word.sub(" | ", q_low)) if other_word else q_ns):
-                continue
+        elif not _long_korean_hit(norm, q_low, q_ns):
+            continue
         hits.append(dict(term))
 
     norms = {h["term_norm"] for h in hits}

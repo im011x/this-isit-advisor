@@ -10,7 +10,7 @@ import semantic_match
 from advisor_common import final_payload
 from graph_rag import build_graph, new_state
 from rag_store import get_store
-from semantic_match import SemanticTermMatcher, extract_item
+from semantic_match import SemanticTermMatcher, content_text, extract_item
 
 
 class FakeEmbedder:
@@ -70,6 +70,11 @@ class TestSemanticMatch(unittest.TestCase):
         for question, item in cases.items():
             with self.subTest(question=question):
                 self.assertEqual(extract_item(question), item)
+
+    def test_content_text_drops_stopwords_but_keeps_modifiers(self) -> None:
+        for text, expected in (("보안관제 서비스", "보안관제"), ("정보보호 관련 교육", "정보보호 교육"), ("서비스", "서비스")):
+            with self.subTest(text=text):
+                self.assertEqual(content_text(text), expected)
 
     def test_graph_marks_semantic_judgment_as_estimate(self) -> None:
         scores = {"노트북": 0.70, "데스크탑": 0.66, "태블릿": 0.62}

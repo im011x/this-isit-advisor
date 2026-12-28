@@ -59,7 +59,7 @@ VS Code: `Ctrl+Shift+P` → **Tasks: Run Task** → `BuildDB: Ollama bge-m3 빌�
 
 ```mermaid
 flowchart LR
-    P["data/pack/KISA_2025.2<br/>manifest·기준74·용어540·원문304·근거299·그림78"] --> B["build_db/BuildDB.py<br/>해시검증 · 멱등 upsert · GC"]
+    P["data/pack/KISA_2025.2<br/>manifest·기준74·용어853·원문304·근거299·그림78"] --> B["build_db/BuildDB.py<br/>해시검증 · 멱등 upsert · GC"]
     B --> L1["Layer1 SQLite<br/>advisor_index.sqlite"]
     B --> L2["Layer2 Chroma(없으면 numpy)"]
     B --> L3["Layer3 BM25(kiwi/regex)"]
@@ -87,9 +87,10 @@ flowchart LR
 
 ## 6. 알려진 한계
 
-- 용어 매칭은 정규식 규칙입니다. 2글자 한글 용어는 어절 시작 + 허용 접미(비·료·대 등)일 때만 맞추고, `~실`·`~룸`(서버실 등)은 장소 수식어로 보고 제외합니다. 형태소 기반 매칭으로 바꾸면 더 정확해집니다.
+- 용어 매칭: 3글자 이상 한글 용어는 형태소 분석(kiwipiepy) 경계와 앞뒤가 맞을 때만 맞춥니다(`마이크로소프트`≠`마이크`). 2글자 한글 용어는 어절 시작 + 허용 접미(비·료·대 등) 규칙을 쓰고, `~실`·`~룸`(서버실 등)은 장소 수식어로 보고 제외합니다.
 - 단일 단어 입력은 기준이 하나로 특정되면 그 기준의 판정을 일반적인 용도 전제로 안내하고, 여러 기준에 걸리면 `GREY`(기준별 조건표)로 답합니다.
-- 같은 `term_norm`이 여러 기준에 걸리는 용어는 27건입니다(include/exclude 합산, 가이드 문서의 "14건"과 집계 기준이 다름).
-- 뜻이 다른 긴 단어에 용어가 섞여 잡히는 경우(마이크→마이크로소프트, 모니터→모니터링, 보안경→보안경비)는 [build_db/term_matcher.py](../build_db/term_matcher.py)의 `DIFFERENT_WORDS`로 막습니다. 새 사례는 여기에 추가합니다.
+- 같은 `term_norm`이 여러 기준에 걸리는 용어는 39건입니다(기준표 v1.1)(include/exclude 합산, 가이드 문서의 "14건"과 집계 기준이 다름).
+- [build_db/term_matcher.py](../build_db/term_matcher.py)의 `DIFFERENT_WORDS` 예외 목록은 kiwipiepy가 없을 때만 씁니다.
 - 질문이 기준표의 제외(EX) 계정과목명과 정확히 같으면(회의비·급여 등) 계정 기준으로 `NOT`을 냅니다([backend/account_match.py](../backend/account_match.py)). 지급수수료처럼 IT 기준에 걸린 계정은 계정만으로 판정하지 않습니다.
-- 사전에 없는 품목은 가장 비슷한 사전 용어 3개의 판정이 모두 같고 유사도가 1위 0.65·3위 0.60 이상일 때만 **유사 용어 기반 추정**(신뢰도 상한 60%)으로 판정합니다([backend/semantic_match.py](../backend/semantic_match.py)). 그 외에는 GREY/UNK입니다. `ADVISOR_SEMANTIC_JUDGE=false`로 끌 수 있고, mock 임베딩에서는 자동으로 꺼집니다.
+- 사전에 없는 품목은 가장 비슷한 사전 용어 3개의 판정이 모두 같고 유사도가 1위 0.65·3위 0.60 이상일 때만 **유사 용어 기반 추정**(신뢰도 상한 60%)으로 판정합니다([backend/semantic_match.py](../backend/semantic_match.py)). 그 외에는 GREY/UNK입니다. `ADVISOR_SEMANTIC_JUDGE=false`로 끌 수 있고, mock 임베딩에서는 자동으로 꺼집니다. 임베딩 전에 `서비스`·`장비`·`구입` 같은 불용어를 뺍니다. 수식어(보안·전산 등)의 비중을 낮추면 사전 용어 검증 정확도가 95%→87%로 떨어져 적용하지 않았습니다.
+- 판별 과정 그림: [backend/graph_diagram.py](../backend/graph_diagram.py)가 LangGraph `draw_mermaid()`에 지나간 경로를 표시해 `/chat/stream` 응답의 `trace.diagrams`에 넣고, 화면은 `st.mermaid_chart`로 그립니다. 외부로 전송하는 `draw_mermaid_png()`(mermaid.ink)는 쓰지 않습니다. `/chat`·`/classify` 응답에는 그림이 없습니다.
