@@ -54,3 +54,19 @@ class TestGraphDiagram(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_full_execution_map_matches_registered_edges():
+    from path_view import EDGES, POS, SHORT_LABELS
+    from xml.etree import ElementTree
+
+    drawable = main.rag_graph.get_graph()
+    registered = {(e.source, e.target) for e in drawable.edges if e.source in SHORT_LABELS and e.target in SHORT_LABELS}
+    assert registered == {edge for edge in EDGES if set(edge).issubset(SHORT_LABELS)}
+    assert set(SHORT_LABELS).issubset(POS)
+    view = ask("회의비")["trace"]["diagrams"]["views"][0]
+    assert "retrieval" not in view["nodes"]
+    assert "근거 검색" in view["execution"]
+    assert view["execution"].count('stroke-width="5"') == len(view["nodes"]) - 1
+    for key in ("execution", "judgment"):
+        ElementTree.fromstring(view[key])

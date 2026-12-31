@@ -45,13 +45,15 @@ async def stream_chat(
     backend_url: str,
     payload: dict[str, Any],
     on_event: Callable[[str, dict[str, Any]], None],
+    token: str = "",
 ) -> None:
     """POST /chat/stream SSE 응답을 비동기로 수신해 on_event 콜백으로 전달한다."""
     import httpx
 
     url = backend_url.rstrip("/") + "/chat/stream"
     try:
-        async with httpx.AsyncClient(timeout=300) as client:
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        async with httpx.AsyncClient(timeout=300, headers=headers) as client:
             async with client.stream("POST", url, json=payload) as response:
                 response.raise_for_status()
                 lines: list[str] = []
@@ -82,7 +84,7 @@ def handle_event(event: str, data: dict[str, Any], status: Any, result: dict[str
     elif event == "done":
         result.update(data)
         status.update(
-            label=f"완료 · 판정 {data.get('judgment', '-')} · {data.get('seconds', 0)}초",
+            label="입력 대기" if data.get("pending") else f"완료 · 판정 {data.get('judgment', '-')} · {data.get('seconds', 0)}초",
             state="complete",
         )
     elif event == "error":

@@ -20,8 +20,10 @@ from advisor_common import (
     log_line,
 )
 from rag_store import get_store, judgment_label
+from response_policy import clarification_choices
 from build_db.presets import matches_preset
 from account_match import find_account_match, is_account_name
+from faq_conclusion import get_faq_conclusion
 from faq_match import find_faq_match, format_faq_answer, subject_of
 from semantic_match import SEMANTIC_CONFIDENCE, find_semantic_match
 
@@ -56,6 +58,7 @@ def get_reranker():
 
 # ---------------------------------------------------------------- State 설계
 class AdvisorRAGState(TypedDict, total=False):
+    prepared_analysis: dict
     question: str
     input_type: str               # single_word | compound_noun | sentence | ambiguous
     intent: str                   # system_info | criteria_info | item_classify | calc_tool
@@ -70,12 +73,18 @@ class AdvisorRAGState(TypedDict, total=False):
     items: list[dict]             # 항목(용어)별 판정
     reference_codes: list[str]    # 참고 근거(실무교육) — 확정 근거 아님
     multi_queries: list[str]
+    multi_query_source: str
     hypothetical_document: str
+    hyde_source: str
     search_queries: list[str]
     raw_documents: list[dict]
     processed_documents: list[dict]
+    dropped_post_docs: list[dict]
     reranked_documents: list[dict]
+    dropped_rerank_docs: list[dict]
+    rerank_method: str
     compressed_context: str
+    compression_stats: dict
     evidence_codes: list[str]
     conflicts: list[str]
     judgment: str                 # IT | IS | NOT | SPLIT | GREY | UNK | INFO
@@ -289,6 +298,8 @@ def classify_input_and_intent(question: str) -> dict[str, str]:
 
 # ---------------------------------------------------------------- 노드 1: analyze_query_node
 def analyze_query_node(state: AdvisorRAGState) -> dict:
+    if state.get("prepared_analysis"):
+        return state["prepared_analysis"]
     question = state["question"]
     start = time.time()
 
@@ -407,17 +418,9 @@ def term_lookup_node(state: AdvisorRAGState) -> dict:
 def clarify_node(state: AdvisorRAGState) -> dict:
     """모호한 질의에 대해 추측하지 않고 되묻기 선택지(HITL)를 제시한다."""
     question = state["question"]
-    options = [
-        "품목명을 구체적으로 알려 주세요 (예: 항온항습기, CCTV, 보안관제 서비스)",
-        "설치 장소·사용 목적을 함께 알려 주세요 (예: 서버실 전용 / 일반 사무실·복리후생)",
-        "계정과목·부서를 알려 주세요 (예: 지급수수료 / 정보보호팀)",
-    ]
-    answer = (
-        f"입력하신 **'{question}'**에서 용어 사전에 등록된 품목을 찾지 못했고 맥락도 부족해 단정할 수 없습니다 "
-        "(**GREY 보류**).\n\n아래 정보를 더해 다시 질문해 주세요:\n"
-        + "\n".join(f"- {opt}" for opt in options)
-    )
-    logs = list(state.get("logs", [])) + ["[clarify] 모호한 입력 감지 → 되묻기 선택지 3건 제시(HITL)"]
+    options = [query for _, query in clarification_choices(question, []).values()]
+    answer = f"**{question}**에 대해 어떤 내용을 확인할까요?"
+    logs = list(state.get("logs", [])) + ["[clarify] 모호한 입력 감지 → 되묻기 선택지 제시(HITL)"]
     return {
         "judgment": "GREY",
         "confidence": 0.30,
@@ -456,9 +459,15 @@ def faq_answer_node(state: AdvisorRAGState) -> dict:
     update: dict[str, Any] = {}
 
     if faq["mode"] == "same":
-        judgment, confidence = "INFO", 0.9
-        q_path = [f"FAQ에 같은 질문이 있음 → {faq['evd_code']} 원문으로 답변 (LLM이 고쳐 쓰지 않음)"]
-        answer = quote
+        conclusion = get_faq_conclusion(faq["evd_code"], faq["faq_question"], faq["faq_answer"])
+        if conclusion is not None:
+            judgment, confidence = conclusion["judgment"], 0.9
+            q_path = [f"FAQ에 같은 질문이 있음 → {faq['evd_code']} 결론({conclusion['label']}) + 원문으로 답변 (LLM이 고쳐 쓰지 않음)"]
+            answer = f"{conclusion['line']}\n\n{quote}"
+        else:
+            judgment, confidence = "INFO", 0.9
+            q_path = [f"FAQ에 같은 질문이 있음 → {faq['evd_code']} 원문으로 답변 (LLM이 고쳐 쓰지 않음)"]
+            answer = quote
     elif faq["mode"] == "unknown":
         judgment, confidence = "GREY", 0.3
         q_path = [f"FAQ에 같은 질문이 있음({faq['evd_code']}) → 사업자 유형에 따라 답이 다름 → 유형 확인 필요"]
@@ -608,6 +617,7 @@ def multi_query_node(state: AdvisorRAGState) -> dict:
             queries = []
 
     if not queries:
+        multi_query_source = "용어 사전·규칙 폴백"
         # 로컬 결정론적 확장 폴백: 용어 사전의 같은 기준 동의어·하위품목으로 확장 (질문별 하드코딩 없음)
         store = get_store()
         resolved = store.resolve_candidates(store.lookup_terms(question))
@@ -622,6 +632,8 @@ def multi_query_node(state: AdvisorRAGState) -> dict:
                 f"{question} 정보기술 정보보호 투자액 인정 불인정 조건",
             ]
         queries = expansions[:3]
+    else:
+        multi_query_source = "로컬 LLM"
 
     existing = list(state.get("search_queries") or [question])
     search_queries = list(dict.fromkeys(existing + queries))
@@ -631,7 +643,13 @@ def multi_query_node(state: AdvisorRAGState) -> dict:
     metrics = dict(state.get("metrics", {}))
     metrics["multi_query_time"] = elapsed
 
-    return {"multi_queries": queries, "search_queries": search_queries, "logs": logs, "metrics": metrics}
+    return {
+        "multi_queries": queries,
+        "multi_query_source": multi_query_source,
+        "search_queries": search_queries,
+        "logs": logs,
+        "metrics": metrics,
+    }
 
 
 def hyde_node(state: AdvisorRAGState) -> dict:
@@ -661,7 +679,10 @@ def hyde_node(state: AdvisorRAGState) -> dict:
             hyde_doc = ""
 
     if not hyde_doc:
+        hyde_source = "결정론적 폴백"
         hyde_doc = f"정보보호 공시 가이드라인에 따라 '{question}' 항목은 IT/IS 인정 범위 및 목적 증빙 조건에 따라 분류한다."
+    else:
+        hyde_source = "로컬 LLM"
 
     existing = list(state.get("search_queries") or [question])
     search_queries = existing + [hyde_doc]
@@ -673,6 +694,7 @@ def hyde_node(state: AdvisorRAGState) -> dict:
 
     return {
         "hypothetical_document": hyde_doc,
+        "hyde_source": hyde_source,
         "search_queries": search_queries,
         "logs": logs,
         "metrics": metrics,
@@ -715,23 +737,46 @@ def post_processing_node(state: AdvisorRAGState) -> dict:
     preset = state.get("filter_preset") or "with_criteria"
     start = time.time()
 
+    def _drop_entry(doc: dict, reason: str) -> dict:
+        return {
+            "evd_code": doc.get("evd_code") or doc.get("chunk_id") or "",
+            "source": doc.get("source") or doc.get("evd_code") or "",
+            "score": round(float(doc.get("score", 0.0)), 4),
+            "reason": reason,
+        }
+
     seen: set[str] = set()
     deduped = []
+    dropped_post: list[dict] = []
     for d in raw_documents:
         key = d.get("chunk_id") or d.get("content", "")
         if key not in seen:
             seen.add(key)
             deduped.append(dict(d))
+        else:
+            dropped_post.append(_drop_entry(d, "중복 제거"))
 
     if preset == "official_only":
-        deduped = [d for d in deduped if d.get("doc_type") != "judgment_rule" and d.get("legal_status") == "current"]
+        kept = []
+        for d in deduped:
+            if d.get("doc_type") != "judgment_rule" and d.get("legal_status") == "current":
+                kept.append(d)
+            else:
+                dropped_post.append(_drop_entry(d, "공식 문서 범위 외"))
+        deduped = kept
 
     filtered = [d for d in deduped if float(d.get("score", 0.0)) >= SCORE_THRESHOLD]
-    if not filtered:
-        filtered = sorted(deduped, key=lambda d: float(d.get("score", 0.0)), reverse=True)[:POST_PROCESS_LIMIT]
+    if filtered:
+        for d in deduped:
+            if float(d.get("score", 0.0)) < SCORE_THRESHOLD:
+                dropped_post.append(_drop_entry(d, f"점수 임계값({SCORE_THRESHOLD}) 미만"))
+    else:
+        filtered = sorted(deduped, key=lambda d: float(d.get("score", 0.0)), reverse=True)
 
     filtered.sort(key=lambda d: float(d.get("score", 0.0)), reverse=True)
     processed = filtered[:POST_PROCESS_LIMIT]
+    for d in filtered[POST_PROCESS_LIMIT:]:
+        dropped_post.append(_drop_entry(d, f"상위 {POST_PROCESS_LIMIT}건 제한 밖"))
 
     elapsed = time.time() - start
     logs = list(state.get("logs", [])) + [
@@ -742,7 +787,12 @@ def post_processing_node(state: AdvisorRAGState) -> dict:
     metrics["num_unique_documents"] = len(deduped)
     metrics["num_processed_documents"] = len(processed)
 
-    return {"processed_documents": processed, "logs": logs, "metrics": metrics}
+    return {
+        "processed_documents": processed,
+        "dropped_post_docs": dropped_post[:8],
+        "logs": logs,
+        "metrics": metrics,
+    }
 
 
 def reranking_node(state: AdvisorRAGState) -> dict:
@@ -761,8 +811,9 @@ def reranking_node(state: AdvisorRAGState) -> dict:
         scores = model.predict(pairs)
         for d, s in zip(candidates, scores):
             d["rerank_score"] = float(s)
-        reranked = sorted(candidates, key=lambda d: d["rerank_score"], reverse=True)[:RERANK_TOP_N]
-        note = f"Cross-Encoder({RERANK_MODEL_NAME})로 {len(candidates)}개 재채점"
+        ranked_all = sorted(candidates, key=lambda d: d["rerank_score"], reverse=True)
+        rerank_method = f"Cross-Encoder({RERANK_MODEL_NAME})"
+        note = f"{rerank_method}로 {len(candidates)}개 재채점"
     else:
         # 공식 근거(current)와 HITL 승인 그림에 소폭 가중
         for d in candidates:
@@ -770,8 +821,21 @@ def reranking_node(state: AdvisorRAGState) -> dict:
             if d.get("doc_type") == "figure" and d.get("hitl_status") in ("approved", "corrected"):
                 bonus += 0.08
             d["rerank_score"] = round(float(d.get("score", 0.0)) + bonus, 4)
-        reranked = sorted(candidates, key=lambda d: d["rerank_score"], reverse=True)[:RERANK_TOP_N]
-        note = f"점수·신뢰도 가중 폴백으로 상위 {len(reranked)}개 선택"
+        ranked_all = sorted(candidates, key=lambda d: d["rerank_score"], reverse=True)
+        rerank_method = "점수·신뢰도 가중 폴백"
+        note = f"{rerank_method}으로 상위 {min(len(ranked_all), RERANK_TOP_N)}개 선택"
+
+    reranked = ranked_all[:RERANK_TOP_N]
+    dropped_rerank = [
+        {
+            "evd_code": d.get("evd_code") or d.get("chunk_id") or "",
+            "source": d.get("source") or d.get("evd_code") or "",
+            "score": round(float(d.get("score", 0.0)), 4),
+            "rerank_score": round(float(d.get("rerank_score", 0.0)), 4),
+            "reason": f"재순위 상위 {RERANK_TOP_N}건 밖",
+        }
+        for d in ranked_all[RERANK_TOP_N:]
+    ]
 
     elapsed = time.time() - start
     logs = list(state.get("logs", [])) + [f"[reranking] {note} ({elapsed:.2f}s)"]
@@ -779,7 +843,13 @@ def reranking_node(state: AdvisorRAGState) -> dict:
     metrics["reranking_time"] = elapsed
     metrics["num_reranked_documents"] = len(reranked)
 
-    return {"reranked_documents": reranked, "logs": logs, "metrics": metrics}
+    return {
+        "reranked_documents": reranked,
+        "dropped_rerank_docs": dropped_rerank[:8],
+        "rerank_method": rerank_method,
+        "logs": logs,
+        "metrics": metrics,
+    }
 
 
 def context_compression_node(state: AdvisorRAGState) -> dict:
@@ -791,6 +861,7 @@ def context_compression_node(state: AdvisorRAGState) -> dict:
     start = time.time()
 
     compressed = docs_text
+    used_llm = False
     llm = get_llm()
     if llm is not None and reranked:
         try:
@@ -810,6 +881,7 @@ def context_compression_node(state: AdvisorRAGState) -> dict:
             out = clean_answer(resp.content)
             if out:
                 compressed = out
+                used_llm = True
         except Exception:
             compressed = docs_text
 
@@ -822,7 +894,16 @@ def context_compression_node(state: AdvisorRAGState) -> dict:
     metrics["context_len_before"] = before_len
     metrics["context_len_after"] = len(compressed)
 
-    return {"compressed_context": compressed, "logs": logs, "metrics": metrics}
+    return {
+        "compressed_context": compressed,
+        "compression_stats": {
+            "before_len": before_len,
+            "after_len": len(compressed),
+            "method": "로컬 LLM 압축" if used_llm else "원문 유지",
+        },
+        "logs": logs,
+        "metrics": metrics,
+    }
 
 
 # ---------------------------------------------------------------- 근거 결합 · 판정 도우미 (기준표 데이터 기반)
@@ -979,7 +1060,8 @@ def verify_evidence_node(state: AdvisorRAGState) -> dict:
                         f"{crit['criterion_id']} {crit.get('criterion_name')}에 해당하는 경우 "
                         f"(IT={crit.get('it_judgment')}, IS={crit.get('is_judgment')})"
                     )
-            clarify_options.append("품목명·계정과목·사용 목적을 구체적으로 적어 다시 질문해 주세요.")
+            if not clarify_options:
+                clarify_options.extend(query for _, query in clarification_choices(question, []).values())
     else:
         docs = _dedupe_docs(_evidence_docs(store, candidates, preset) + docs)
         by_id = {c["criterion_id"]: c for c in candidates}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 import advisor_test_env  # noqa: F401  (환경 고정이 먼저)
+from faq_conclusion import FAQ_CONCLUSIONS, NON_YESNO_FAQ_CODES, VERDICT_LABELS
 from faq_match import find_faq_match, same_question, split_faq
 from graph_rag import build_graph, drop_unknown_codes, new_state
 from rag_store import get_store
@@ -67,6 +68,38 @@ class TestFaqMatch(unittest.TestCase):
         self.assertEqual(res["judgment"], "GREY")
         modes = [find_faq_match(get_store(), opt)["mode"] for opt in res["clarify_options"]]
         self.assertEqual(modes, ["same", "other"])
+
+    def test_all_120_faqs_classified_cleanly(self) -> None:
+        store = get_store()
+        all_codes = {cid for cid, c in store.index.chunks.items() if c["doc_type"] == "faq"}
+        self.assertEqual(len(all_codes), 120)
+        self.assertTrue(set(FAQ_CONCLUSIONS).isdisjoint(NON_YESNO_FAQ_CODES))
+        self.assertEqual(set(FAQ_CONCLUSIONS) | NON_YESNO_FAQ_CODES, all_codes)
+        valid_judgments = {"IT", "IS", "NOT", "SPLIT", "GREY", "INFO"}
+        for code, (verdict, judgment, summary) in FAQ_CONCLUSIONS.items():
+            with self.subTest(code=code):
+                self.assertIn(verdict, VERDICT_LABELS)
+                self.assertIn(judgment, valid_judgments)
+                self.assertTrue(summary.strip())
+
+    def test_faq_yes_no_conclusions(self) -> None:
+        no_res = self.graph.invoke(new_state("휴대용 무전기를 정보기술 자산으로 볼 수 있나요?", "with_criteria"))
+        self.assertEqual(no_res["route"], "faq")
+        self.assertEqual(no_res["judgment"], "NOT")
+        self.assertIn("**결론: 아니오 (No)**", no_res["answer"])
+        self.assertIn("**FAQ 원문**", no_res["answer"])
+
+        yes_res = self.graph.invoke(new_state("회의실에서 빔 프로젝터를 사용하고 있습니다. 정보기술 자산에 해당하나요?", "with_criteria"))
+        self.assertEqual(yes_res["judgment"], "IT")
+        self.assertIn("**결론: 예 (Yes)**", yes_res["answer"])
+
+        cond_res = self.graph.invoke(new_state("기간통신사업자의 경우, " + CORE, "with_criteria"))
+        self.assertEqual(cond_res["judgment"], "GREY")
+        self.assertIn("**결론: 조건부 (조건에 따라 예 / 아니오)**", cond_res["answer"])
+
+        info_res = self.graph.invoke(new_state("정보보호 공시 제도 이행 시, 제출해야하는 자료는 무엇인가요?", "with_criteria"))
+        self.assertEqual(info_res["judgment"], "INFO")
+        self.assertNotIn("**결론:", info_res["answer"])
 
 
 if __name__ == "__main__":

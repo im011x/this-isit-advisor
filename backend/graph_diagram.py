@@ -13,6 +13,11 @@ from typing import Any
 from advisor_common import one_line
 
 # 그림에 넣을 짧은 이름 (NODE_LABELS는 길어서 그림이 작아진다)
+ROUTER_LABELS = {
+    "intent_router": "의도·맥락 확인",
+    "plan_actions": "실행 조건 점검",
+    "execute_actions": "작업별 처리",
+}
 SHORT_LABELS = {
     "analyze_query": "질문 분석",
     "term_lookup": "용어 사전 조회",
@@ -57,7 +62,8 @@ def execution_diagram(graph: Any, visited: list[str]) -> str:
     drawable = graph.get_graph()
     source = drawable.draw_mermaid()
     source = source.replace("([<p>__start__</p>])", '(["시작"])').replace("([<p>__end__</p>])", '(["끝"])')
-    for node, label in SHORT_LABELS.items():
+    labels = ROUTER_LABELS if "intent_router" in drawable.nodes else SHORT_LABELS
+    for node, label in labels.items():
         source = source.replace(f"\t{node}({node})", f'\t{node}("{label}")')
 
     path = ["__start__", *visited, "__end__"]
@@ -65,7 +71,7 @@ def execution_diagram(graph: Any, visited: list[str]) -> str:
     # 연결선 번호는 원본에 적힌 순서를 따른다
     links = re.findall(r"^\t(\w+) (?:-->|-\.->) (\w+);$", source, re.MULTILINE)
     on = [str(i) for i, link in enumerate(links) if link in walked]
-    skipped = [n for n in SHORT_LABELS if n in drawable.nodes and n not in visited]
+    skipped = [n for n in labels if n in drawable.nodes and n not in visited]
 
     lines = [source.rstrip(), f"\tclassDef visited {_VISITED}", f"\tclassDef skipped {_SKIPPED}"]
     if visited:
@@ -107,5 +113,19 @@ def add_diagrams(payload: dict[str, Any], graph: Any, visited: list[str]) -> dic
         diagrams = {"execution": execution_diagram(graph, visited), "judgment": judgment_diagram(payload)}
     except Exception:
         diagrams = {"execution": "", "judgment": ""}
+    from path_view import execution_svg, judgment_svg, LABELS
+    views = []
+    for entry in payload["trace"].pop("action_paths", []) or [{"path": [], "decision": payload}]:
+        path = [*visited, *entry["path"]]
+        if not path:
+            continue
+        try:
+            views.append({"intent": entry.get("intent"), "status": entry.get("status"), "nodes": path,
+                          "steps": [LABELS[n] for n in path], "execution": execution_svg(path),
+                          "judgment": judgment_svg(entry.get("decision", {})),
+                          "step_details": entry.get("step_details") or payload["trace"].get("step_details") or {}})
+        except (KeyError, ValueError, TypeError, IndexError):
+            continue
+    diagrams["views"] = views
     payload["trace"]["diagrams"] = diagrams
     return payload

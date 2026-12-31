@@ -149,10 +149,15 @@ class LocalIndex:
         preset = normalize_preset(preset)
         fused: dict[str, float] = {}
         channels: dict[str, set[str]] = {}
+        matched_queries: dict[str, list[str]] = {}
 
-        def add(chunk_id: str, rank: int, channel: str) -> None:
+        def add(chunk_id: str, rank: int, channel: str, query_text: str = "") -> None:
             fused[chunk_id] = fused.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank + 1)
             channels.setdefault(chunk_id, set()).add(channel)
+            if query_text:
+                q_list = matched_queries.setdefault(chunk_id, [])
+                if query_text not in q_list:
+                    q_list.append(query_text)
 
         # ① Layer 1 용어 사전 우선: 매칭 기준 청크 + 그 기준의 공식 근거(EVD) 원문을 상위 후보로 올린다
         lookup_text = term_text if term_text is not None else (queries[0] if queries else "")
@@ -174,7 +179,7 @@ class LocalIndex:
                 ("dense", self._dense(query, per_query, preset)),
             ):
                 for rank, (chunk_id, _score) in enumerate(hits):
-                    add(chunk_id, rank, name)
+                    add(chunk_id, rank, name, query_text=query)
 
         ranked = sorted(fused.items(), key=lambda kv: kv[1], reverse=True)
         results: list[dict[str, Any]] = []
@@ -186,6 +191,7 @@ class LocalIndex:
             doc = self.chunk_doc(rec, score=round(score / top, 4))
             doc["rrf"] = round(score, 6)
             doc["channels"] = sorted(channels.get(chunk_id, set()))
+            doc["matched_queries"] = matched_queries.get(chunk_id, [])
             doc["query"] = queries[0] if queries else ""
             results.append(doc)
             if len(results) >= top_k:

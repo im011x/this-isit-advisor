@@ -44,3 +44,6 @@ build/
 deploy.tar
 .DS_Store
 Thumbs.db
+
+# 로컬 터널 실행 바이너리
+cloudflared

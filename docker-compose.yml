@@ -13,6 +13,8 @@ services:
     ports:
       - "${BACKEND_PORT:-8117}:8000"
     environment:
+      - INTENT_ROUTER_ENABLED=${INTENT_ROUTER_ENABLED:-false}
+      - ROUTER_TIMEOUT=${ROUTER_TIMEOUT:-8}
       - OLLAMA_URL=${OLLAMA_URL:-http://sdt-ollama-class:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3.5:4b}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-bge-m3}
@@ -27,6 +29,13 @@ services:
       - ADVISOR_AUTH_SECRET=${ADVISOR_AUTH_SECRET:-change-this-local-secret-key}
       - ADVISOR_DEFAULT_ADMIN_PW=${ADVISOR_DEFAULT_ADMIN_PW:-admin1234!}
       - ADVISOR_DEFAULT_USER_PW=${ADVISOR_DEFAULT_USER_PW:-user1234!}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - SMTP_USE_TLS=${SMTP_USE_TLS:-true}
+      - SMTP_USE_SSL=${SMTP_USE_SSL:-false}
     volumes:
       - ./backend:/app
       - ./build_db:/opt/advisor/build_db

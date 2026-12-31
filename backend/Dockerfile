@@ -14,7 +14,7 @@ COPY --from=builder /install /usr/local
 COPY backend/ /app/
 COPY build_db/ /opt/advisor/build_db/
 COPY data/pack/ /data/pack/
-COPY ["data/raw/2026년 정보보호 공시 실무교육 최종본(배포용).pdf", "data/raw/정보보호_공시_가이드라인_개정본(2025.2.).pdf", "/data/raw/"]
+COPY ["data/raw/정보보호_공시_FAQ_사례집_개정본(2025.2.).pdf", "data/raw/2026년 정보보호 공시 실무교육 최종본(배포용).pdf", "data/raw/정보보호_공시_가이드라인_개정본(2025.2.).pdf", "/data/raw/"]
 ENV OLLAMA_URL=http://sdt-ollama-class:11434 \
     DATA_DIR=/data \
     VECTORSTORE_DIR=/vectorstore \
